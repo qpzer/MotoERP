@@ -27,8 +27,8 @@
 | Docker Compose | v2.40.3 |
 | Node.js | v26.13.0、npm 11.20.0；`libatomic.so.1` 已修复，可直接运行 |
 | SSH | 服务 active，用于远程管理和控制台隧道 |
-| Git | 当前目录不是 Git 仓库，尚未配置 Git 作者信息 |
-| GitHub | `git@github.com:qpzer/MotoERP.git`，SSH 认证已由用户配置并验证；远端为空仓库 |
+| Git | 已初始化 `main`，已配置当前仓库作者；`main` 跟踪 `origin/main` |
+| GitHub | `git@github.com:qpzer/MotoERP.git`，SSH 认证及推送已验证；阶段 0 文档基线已推送 |
 
 首版按 **4 vCPU + 8 GiB 内存**设计。若虚拟硬件再次调整，P1 必须重新执行资源和启动验证，不能只修改本表。
 
@@ -330,8 +330,8 @@ CORS 允许上述两个前端 Origin，通过本地环境变量注入；不使�
 
 - 远程仓库：`git@github.com:qpzer/MotoERP.git`。
 - 默认分支：`main`，在空仓库上初始化，不与无关历史强行合并。
-- 文档最终评审通过后形成阶段 0 提交；P1～P6 每阶段验收后提交并推送，用户已授权该提交节奏。
-- 首次提交前仍需配置仓库或用户的 Git `user.name`、`user.email`；不得从 SSH 公钥注释猜测作者身份。
+- 阶段 0 文档已确认，并以 `fa36de9` 提交推送；D0-08 和 Git 状态通过随后的小提交回写。P1～P6 每阶段验收后提交并推送，用户已授权该提交节奏。
+- 当前仓库已配置 Git `user.name`、`user.email`；新环境或新克隆首次提交前仍需检查作者信息，不得从 SSH 公钥注释猜测作者身份。
 - 推送只使用用户已配置的 SSH 认证；不读取、复制或打印私钥，不切换到 Token 或在 URL 中嵌入凭据。
 - 不强制推送，不自动创建 PR，不提交 `.env`、私钥、构建产物、日志或本地缓存。
 - 认证或作者信息缺失时暂停 Git 操作并说明，代码和文档验收不因此伪装完成。
