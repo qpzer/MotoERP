@@ -102,8 +102,9 @@ for service in mysql redis nacos seata seata-console rocketmq-nameserver rocketm
         || fail "container $service is not running; run scripts/start.sh first" "$service"
 done
 
-ip -brief addr show | grep -q '192\.168\.1\.2/' || fail "192.168.1.2 is not present on this host"
-ip -brief addr show | grep -q '10\.13\.13\.5/' || fail "10.13.13.5 is not present on this host"
+host_addresses="$(ip -brief -4 addr show)"
+grep -q '192\.168\.1\.2/' <<<"$host_addresses" || fail "192.168.1.2 is not present on this host"
+grep -q '10\.13\.13\.5/' <<<"$host_addresses" || fail "10.13.13.5 is not present on this host"
 
 log "checking frontend, Nginx /api/health and gateway readiness on both addresses"
 for address in "${ADDRESSES[@]}"; do
