@@ -46,7 +46,7 @@
 | [x] | P1-06 | P1-03 | Sentinel 客户端和 Dashboard 接入、Actuator 健康端点、Micrometer Tracing + OpenTelemetry 日志、SSH 控制台隧道 | Dashboard 可见真实请求；Gateway/Feign 的 W3C `traceparent` 传播及响应/日志 traceId 一致；控制台不能经两个外部地址直接访问；健康与日志满足部署设计 |
 | [x] | P1-07 | P1-01～P1-06 | 锁定 Boot/Cloud 补丁、MySQL 镜像摘要、业务及中间件 JDBC 驱动、其余镜像版本、Node 版本和资源参数，移除临时探测接口 | 从干净构建及 MySQL 9.7.4 新命名卷重新验证；记录 OOM/Swap/磁盘基线；版本和限制回写架构/部署文档，无临时兼容性代码残留 |
 
-**阶段出口：** P1-01～P1-07 已全部完成。最终代码从源码执行 `ERP_MAVEN_MODE=clean-verify ./scripts/start.sh`，在全新 `moto-erp-mysql-data` 卷（2026-12-05T14:04:03Z 创建）上完成 MySQL 9.7.4 初始化；16 个容器全部 healthy，`scripts/smoke.sh` 全部通过。最终资源：`MemAvailable` 约 2227 MiB、Swap 已用约 264.6 MiB、`oom_kill` 0、根盘剩余约 7.8 GiB；Nacos 10 张官方表、Seata 5 张官方表，业务 Schema 无 P1 表/P1 Flyway 记录（其余 Schema 仅有空的 `flyway_schema_history`），全部项目 Schema 无物理外键。最终 jar、应用源码和运行日志无 P1 类、`/internal/p1` 或 binding 残留，数据库无 `p1_` 表/P1 Flyway 历史；业务请求默认 403，健康端点返回 200。若某核心组件与 JDK 25/Boot 4 或 MySQL 9.7.4 不兼容，先寻找官方兼容方案；仍无法解决时向用户说明证据和备选方案，不静默换版本。
+**阶段出口：** P1-01～P1-07 已全部完成。最终代码从源码执行 `ERP_MAVEN_MODE=clean-verify ./scripts/start.sh`，在全新 `moto-erp-mysql-data` 卷（2026-12-05T14:04:03Z 创建）上完成 MySQL 9.7.4 初始化；16 个容器全部 healthy，`scripts/smoke.sh` 全部通过。扩容前资源快照：`MemAvailable` 约 2227 MiB、Swap 已用约 264.6 MiB、`oom_kill` 0、根盘剩余约 7.8 GiB。随后 VM 扩容为 4 vCPU、10 GiB 内存和 120 GiB 虚拟盘，分区、LVM 根卷与 ext4 已扩展；扩容后根文件系统容量 115 GiB、剩余约 82 GiB、Swap 未使用、`oom_kill` 0，16 个容器健康且完整冒烟再次通过。Nacos 10 张官方表、Seata 5 张官方表，业务 Schema 无 P1 表/P1 Flyway 记录（其余 Schema 仅有空的 `flyway_schema_history`），全部项目 Schema 无物理外键。最终 jar、应用源码和运行日志无 P1 类、`/internal/p1` 或 binding 残留，数据库无 `p1_` 表/P1 Flyway 历史；业务请求默认 403，健康端点返回 200。若某核心组件与 JDK 25/Boot 4 或 MySQL 9.7.4 不兼容，先寻找官方兼容方案；仍无法解决时向用户说明证据和备选方案，不静默换版本。
 
 ## 4. 阶段 2：认证权限、基础资料与前端框架
 

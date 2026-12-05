@@ -14,9 +14,9 @@
 | 虚拟化 | VMware，虚拟机 |
 | 操作系统 | Ubuntu 24.04.5 LTS，x86-64，内核 6.8.0-151-generic |
 | CPU | 4 vCPU |
-| 内存 | 总计约 7.8 GiB；全栈运行快照见 9.3 |
-| Swap | 4 GiB；全栈运行快照见 9.3 |
-| 磁盘 | 根文件系统共 38 GiB；基线时约 25 GiB 可用，全栈运行快照见 9.3 |
+| 内存 | VMware 配置 10 GiB，Ubuntu 识别约 9.7 GiB；全栈运行快照见 9.3 |
+| Swap | 4 GiB；扩容后全栈运行及冒烟复验时未使用 |
+| 磁盘 | 虚拟盘 120 GiB；`/dev/sda3` 与 LVM 根卷均为 116.9 GiB，ext4 根文件系统容量 115 GiB，扩容后约 82 GiB 可用 |
 | Docker 数据 | `/var/lib/docker`，overlayfs |
 | 局域网接口 | `ens160=192.168.1.2/24`，当前由 DHCP 分配 |
 | WireGuard 接口 | `wg0=10.13.13.5/32` |
@@ -30,7 +30,7 @@
 | Git | 已初始化 `main`，已配置当前仓库作者；`main` 跟踪 `origin/main` |
 | GitHub | `git@github.com:qpzer/MotoERP.git`，SSH 认证及推送已验证；阶段 0 文档基线已推送 |
 
-首版按 **4 vCPU + 8 GiB 内存**设计。若虚拟硬件再次调整，必须重新执行资源和启动验证，不能只修改本表。
+当前按 **4 vCPU + 10 GiB 内存 + 120 GiB 虚拟盘**运行。扩容后已重新检查容器健康并执行完整冒烟；若虚拟硬件再次调整，仍需重新执行资源和启动验证，不能只修改本表。
 
 Node.js 运行故障已由用户修复；实测 `node --version`、`npm --version` 可直接执行，`libatomic.so.1` 解析到 `/lib/x86_64-linux-gnu/libatomic.so.1`，不再需要临时动态库路径。前端已在 Node 26.13.0 下完成标准生产构建并生成 Nginx 运行镜像；不以版本命令成功代替构建验收，也不静默降级 Node 或绕过构建。
 
@@ -227,7 +227,7 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 
 ### 5.1 启动前检查
 
-1. 检查 Ubuntu、4 vCPU、约 8 GiB 内存、Swap、可用磁盘和 Docker 状态。
+1. 检查 Ubuntu、4 vCPU、约 10 GiB 内存、Swap、可用磁盘和 Docker 状态。
 2. 检查 `192.168.1.2`、`10.13.13.5`、SSH、NTP 和 5173/8080 等端口占用。
 3. 复验 `node --version`、`npm --version` 及 `libatomic.so.1` 的系统解析；前端标准生产构建已在 Node 26.13.0 下通过，不再安排临时动态库绕过方案。
 4. 使用 `docker image inspect mysql:9.7.4` 核对本机镜像、`linux/amd64` 架构和记录摘要；Compose 必须固定 `mysql:9.7.4` 及 `pull_policy: if_not_present`，不得改用漂浮标签。
@@ -239,7 +239,7 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 
 实际入口为 `scripts/start.sh`，顺序如下：
 
-1. `scripts/preflight.sh` 检查 Ubuntu、4 vCPU、约 8 GiB 内存、Swap、磁盘、`192.168.1.2`/`10.13.13.5`、NTP、5173/8080、Docker、镜像摘要和部署文件；根文件系统低于 5 GiB 时失败退出。
+1. `scripts/preflight.sh` 检查 Ubuntu、4 vCPU、约 10 GiB 内存、Swap、磁盘、`192.168.1.2`/`10.13.13.5`、NTP、5173/8080、Docker、镜像摘要和部署文件；根文件系统低于 5 GiB 时失败退出。
 2. `./mvnw -B -DskipTests package` 完成全量后端构建；可用 `ERP_MAVEN_MODE=verify` 或 `clean-verify` 改为验证模式。构建后检查 7 个模块均产出 jar。
 3. 构建 Compose 镜像；BuildKit 不可用时回退到旧构建器并使用本地基础镜像。构建失败或超时即停止，不启动半套服务。
 4. `scripts/start-infrastructure.sh` 启动 MySQL 9.7.4 和 Redis，等待健康检查；核对 MySQL 版本、7 个 Schema、Nacos 10 张官方表、Seata 5 张官方表及种子行、最小权限账号和 root 仅本机。随后重启 MySQL 验证命名卷持久化。
@@ -345,9 +345,9 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 - 不记录完整 Outbox 敏感载荷、密码、令牌或数据库凭据。
 - Compose 设置日志大小和文件数上限，避免重复故障演示占满有限的 VM 磁盘。
 
-### 9.3 4 核 8 GiB 资源预算
+### 9.3 资源预算与实测
 
-以下为当前 Compose 实际 `mem_limit` 合计，不等于实测 RSS；实测占用低于上限：
+以下为当前 Compose 实际 `mem_limit` 合计，不等于实测 RSS；实测占用低于上限。VM 已扩容到 4 vCPU、10 GiB 内存和 120 GiB 虚拟盘，Compose 限额暂不提高，保留主机与构建余量：
 
 | 资源组 | Compose 内存上限 | 说明 |
 | --- | ---: | --- |
@@ -359,14 +359,20 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 | Redis、Sentinel、Nginx | 544 MiB | Redis 160、Sentinel 288、Nginx 96 |
 | 合计 | 6816 MiB | 另需为 Ubuntu、SSH、Docker 预留主机内存 |
 
-最终验收快照（2026-12-05，`ERP_MAVEN_MODE=clean-verify` 干净构建、全新 `moto-erp-mysql-data` 卷，16 个容器全部 healthy）：
+扩容前最终验收快照（2026-12-05，`ERP_MAVEN_MODE=clean-verify` 干净构建、全新 `moto-erp-mysql-data` 卷，16 个容器全部 healthy）：
 
 - `MemAvailable` 约 **2227 MiB**，Swap 已用约 **264.6 MiB**（总量 4096 MiB）。
 - `oom_kill` 计数为 **0**，无容器 `OOMKilled`。
 - 根文件系统剩余约 **7.8 GiB**（使用率 79%）。
 - 容器 RSS 合计约 **4.4 GiB**；其中 Nacos 约 714 MiB、RocketMQ Broker 约 454 MiB、Seata TC 约 407 MiB。
 
-RocketMQ Broker 默认在根盘使用率超过 90% 时拒绝写入。最终验收首次冒烟时使用率曾达到 91%，定向清理本项目旧构建的悬空镜像后恢复至 79%，重跑 `scripts/smoke.sh` 全部通过。部署前应保证构建完成后仍有足够磁盘余量。
+扩容后复验快照（2026-12-05）：
+
+- `/dev/sda3` 和 LVM 根卷均为 **116.9 GiB**；ext4 根文件系统为 **115 GiB**，剩余约 **82 GiB**，使用率 **26%**，inode 使用率 **3%**。
+- `MemAvailable` 约 **4.1 GiB**，Swap 使用 **0**；`oom_kill` 为 **0**，全部容器 `OOMKilled=false`。
+- 16 个容器全部 healthy，扩容后完整 `scripts/smoke.sh` 再次通过。
+
+RocketMQ Broker 默认在根盘使用率超过 90% 时拒绝写入。扩容前最终验收首次冒烟时使用率曾达到 91%，定向清理本项目旧构建的悬空镜像后恢复至 79%，重跑冒烟通过；扩容后磁盘余量充足，仍应保证构建完成后保留足够空间。
 
 执行规则：
 
