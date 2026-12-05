@@ -1,0 +1,286 @@
+# MotoERP 架构设计规格
+
+- 文档状态：已确认
+- 需求依据：`01-requirements.md`
+- 数据、接口和事务细节：`03-data-api-consistency.md`
+
+## 1. 架构目标与原则
+
+1. 服务数量受控，优先保证业务边界和演示价值，不按每张表拆服务。
+2. 同步调用只用于需要立即知道结果的短操作；长流程使用事件驱动。
+3. 数据库按服务隔离，禁止跨服务查表、共享实体或直接修改其他服务数据。
+4. Seata AT 与 RocketMQ 用于不同一致性场景，不将所有调用包装成全局事务。
+5. 所有异步业务均假设消息可能重复、延迟或乱序，不假设“恰好一次”。
+6. 首版采用单节点中间件和单实例应用，保留未来扩展空间，但不提前实现集群复杂度。
+7. 兼容性验证先于业务扩张，任何临时探测接口在阶段 1 结束前移除。
+
+## 2. 应用服务边界
+
+| 应用服务 | 默认容器端口 | 数据 Schema | 核心职责 |
+| --- | ---: | --- | --- |
+| `erp-gateway` | 8080 | 无 | 路由、JWT 初验、注销检查、跨域、网关限流 |
+| `erp-system` | 8081 | `erp_system` | 登录、用户、角色、权限、菜单、JWT 签发 |
+| `erp-crm-sales` | 8082 | `erp_sales` | 客户、联系人、商机、跟进、销售订单、发货指令 |
+| `erp-purchase` | 8083 | `erp_purchase` | 供应商、采购订单、收货指令 |
+| `erp-inventory-mes` | 8084 | `erp_inventory` | 产品、仓库、库存、预占、流水、BOM、生产订单 |
+| `erp-accounting` | 8085 | `erp_accounting` | 应收、应付、收付款核销、财务查询 |
+
+补充基础设施包括 MySQL、Redis、Nacos、Seata Server、RocketMQ、Sentinel Dashboard 和前端 Nginx。它们是部署组件，不计入上述 6 个应用服务。
+
+### 边界规则
+
+- 客户归 CRM 与销售服务，供应商归采购服务，不抽取泛化的“合作伙伴服务”。
+- 产品、BOM、库存和生产归库存与轻量生产服务，避免首版再拆产品中心和 MES。
+- 采购订单不直接写应付，销售订单不直接写应收；会计根据完成事件入账。
+- 发货指令由销售服务管理，收货指令由采购服务管理；实际库存变更只能由库存服务执行。
+- 网关不做订单编排，不调用多个业务服务拼接业务事务。
+- 库存服务不通过 Feign 反向调用销售、采购或会计，避免同步循环依赖。
+
+## 3. 总体调用视图
+
+```mermaid
+flowchart LR
+    U[浏览器] --> F[Vue 3 前端 / Nginx]
+    F --> G[erp-gateway]
+    G --> SYS[erp-system]
+    G --> SALES[erp-crm-sales]
+    G --> PUR[erp-purchase]
+    G --> INV[erp-inventory-mes]
+    G --> FIN[erp-accounting]
+
+    SALES -->|OpenFeign：预占/释放| INV
+    SALES -->|Seata AT 分支| TC[Seata Server]
+    INV -->|Seata AT 分支| TC
+
+    SALES -->|本地消息表 / 中继| MQ[RocketMQ]
+    PUR -->|本地消息表 / 中继| MQ
+    INV -->|消费指令、发布结果| MQ
+    MQ -->|完成/失败事件| SALES
+    MQ -->|完成/失败事件| PUR
+    MQ -->|完成事件| FIN
+
+    SYS --> R[(Redis)]
+    G --> R
+    SYS --> DB[(独立业务 Schema)]
+    SALES --> DB
+    PUR --> DB
+    INV --> DB
+    FIN --> DB
+
+    N[Nacos] -.注册与配置.-> G
+    N -.注册与配置.-> SYS
+    N -.注册与配置.-> SALES
+    N -.注册与配置.-> PUR
+    N -.注册与配置.-> INV
+    N -.注册与配置.-> FIN
+    TC -.注册.-> N
+```
+
+图中所有数据库连线均表示访问本服务自己的 Schema，不表示共享业务表。
+
+## 4. 关键业务链路
+
+### 4.1 短事务：销售确认与取消
+
+```mermaid
+sequenceDiagram
+    participant C as 前端
+    participant S as erp-crm-sales
+    participant I as erp-inventory-mes
+    participant T as Seata Server
+
+    C->>S: 确认销售订单
+    S->>T: 开启全局事务
+    S->>S: 校验并更新订单状态
+    S->>I: Feign 全量预占库存（透传 XID）
+    I->>I: 本地事务：预占 + 流水
+    I-->>S: 预占成功
+    S->>T: 全局提交
+    S-->>C: 确认成功
+```
+
+任一分支失败时全局回滚。该链路不写 outbox，不发送后续财务事件。已确认订单取消采用同一模式释放预占。
+
+### 4.2 长流程：销售发货
+
+```mermaid
+sequenceDiagram
+    participant S as erp-crm-sales
+    participant O as Sales Outbox Relay
+    participant M as RocketMQ
+    participant I as erp-inventory-mes
+    participant F as erp-accounting
+
+    S->>S: 本地事务：发货指令 + 订单处理中 + Outbox
+    O->>M: SalesShipmentRequestedV1
+    M->>I: 投递指令
+    I->>I: 本地事务：Inbox + 扣库存 + 流水 + 结果 Outbox
+    I-->>M: SalesShipmentCompletedV1 / FailedV1
+    M-->>S: 更新指令和订单状态
+    M-->>F: 完成事件生成应收
+```
+
+采购收货采用同一模式，但不需要 Seata 和库存预占。生产领料/完工位于同一服务、同一 Schema，只使用本地事务。
+
+### 4.3 为什么不在 AT 分支中直接发布消息
+
+AT 分支本地事务可能先提交，而全局事务之后才决定提交或回滚。若中继此时读取并发送消息，下游就可能收到最终被回滚的业务事件。因此首版将“销售确认/释放预占”和“发货/收货消息流程”分开，不实现一个看似统一但存在提前投递风险的混合事务。
+
+## 5. 工程结构
+
+首版采用一个 Maven 多模块仓库和一个前端工程。代码与文档托管在 `git@github.com:qpzer/MotoERP.git`，默认使用 `main` 分支；阶段 0 和 P1～P6 验收后分别提交并通过 SSH 推送。本地目录名保持 `motoErp`，不要求与仓库大小写完全一致。
+
+```text
+motoErp/
+├── pom.xml
+├── .doc/
+├── erp-common/
+├── erp-gateway/
+├── erp-system/
+├── erp-crm-sales/
+├── erp-purchase/
+├── erp-inventory-mes/
+├── erp-accounting/
+├── erp-frontend/
+├── deploy/
+│   ├── compose/
+│   ├── mysql/
+│   ├── nacos/
+│   ├── seata/
+│   ├── rocketmq/
+│   └── security/
+└── scripts/
+```
+
+### 模块约束
+
+- `erp-common` 只放技术契约，例如统一错误结构、事件信封、通用常量；不得放业务实体、Mapper 或所有服务互相耦合的业务 DTO。
+- 同步 API 的请求/响应结构以本文档和提供方接口为准，调用方维护自己的 Feign DTO，避免依赖提供方实现模块。
+- 消息生产者与消费者分别定义符合版本化契约的 Payload；通过真实消息链路验收发现偏差。
+- 业务服务使用 `controller`、`service`、`domain`、`mapper`、`client`、`messaging`、`config` 等清晰分包。
+- Controller 负责协议和参数校验，事务与状态迁移由应用服务负责，库存和财务规则不能只在 SQL 或前端中实现。
+- 每个业务服务维护自己的版本化数据库迁移，其他服务不得执行其迁移。
+
+## 6. 技术基线与版本管理
+
+| 类别 | 首版基线 |
+| --- | --- |
+| Java | JDK 25 |
+| 核心框架 | Spring Boot 4.0.x、Spring Cloud 2025.1.x |
+| SCA BOM | Spring Cloud Alibaba 2025.1.0.0 |
+| 注册与配置 | Nacos 3.1.1，使用 `spring.config.import` |
+| 服务调用 | Spring Cloud OpenFeign + LoadBalancer |
+| 网关 | Spring Cloud Gateway，WebFlux 技术栈 |
+| 业务 Web | Spring MVC；不与网关的响应式栈混用 |
+| 分布式事务 | Apache Seata 2.5.0，AT + 独立 TC |
+| 消息 | RocketMQ 5.3.1 + SCA Spring Cloud Stream RocketMQ |
+| 容错 | Sentinel 1.8.9 |
+| 数据库 | **MySQL 9.7.4 LTS**，Compose 固定 `mysql:9.7.4`，使用本项目独立命名卷 |
+| JDBC | MySQL Connector/J，由根 POM 统一管理；P1 锁定经 MySQL 9.7.4 实测的版本 |
+| 数据访问 | MyBatis-Plus 的 Spring Boot 4 适配 Starter |
+| 数据库迁移 | Flyway + MySQL 9.7.4；基础设施使用对应版本的官方初始化 SQL，P1 验证空库迁移 |
+| 安全 | Spring Security、RS256 JWT、Redis 注销记录 |
+| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router |
+| 构建与运行 | Maven Wrapper、Node/npm、Docker Compose |
+
+### 版本锁定规则
+
+1. 只由根 POM 导入 Spring Boot、Spring Cloud 和 SCA BOM，子模块不得各自覆盖核心版本。
+2. 阶段 1 以官方兼容矩阵为起点，检查实际依赖树，再锁定 Spring Boot/Cloud 的具体补丁版本。
+3. 必须验证 Gateway、MyBatis-Plus、Seata、RocketMQ Binder 和文档生成组件在 JDK 25/Boot 4 下的真实运行，不能只依据“依赖能下载”。
+4. Nacos、Seata、RocketMQ 服务端版本与 SCA 客户端基线保持一致；如需偏离，必须记录原因和验证结果。
+5. MySQL 基线固定为 9.7.4 LTS，不使用漂浮标签。P1 必须验证 Nacos、Seata DB 存储、AT 提交/回滚、Flyway 和真实业务 SQL；镜像能启动不能代替这些验收。
+6. 业务服务和中间件的 JDBC 驱动分别检查、统一记录实际版本；需要采用官方驱动补充方案时，不得夹带无关依赖变更。
+7. 阶段 1 结束将最终版本、镜像标签、摘要、JDBC 驱动和必要限制回写本文档及 `04-deployment-and-security.md`。
+
+## 7. 通信与配置规范
+
+### 7.1 同步通信
+
+- OpenFeign 仅用于库存预占/释放及确有必要的即时查询。
+- 调用方配置连接和读取超时；写命令默认不做透明自动重试。
+- 调用方透传用户 JWT、W3C `traceparent` 和 Seata XID；`traceId` 从链路上下文取得，禁止硬编码服务 IP。
+- 链路实现采用 Micrometer Tracing + OpenTelemetry 的 W3C Trace Context 传播，P1 验证 Gateway、MVC 和 Feign 的真实串联；首版只落地日志关联，不引入 APM 后端。
+- 写命令不配置返回成功假象的 Fallback；查询降级必须明确标识数据不可用或已降级。
+
+### 7.2 异步通信
+
+- 采用“本地事务 + Outbox → 中继投递 → 消费者本地事务 + Inbox”的模式。
+- RocketMQ 只负责传输，不代替业务幂等、状态校验和对账。
+- 中继使用同步发送结果确认 Broker 是否接收；发送成功但本地标记失败时允许重复投递。
+- Outbox 同时持久化稳定的 `event_id`、`trace_id` 和创建时的 `traceparent`；重投复用原值，结果事件使用新 `eventId` 并沿用消费链路的 `traceId`。
+- P1 验证 RocketMQ 的 `traceparent` 显式传递与消费端上下文恢复，不能假设 Binder 自动完成；具体规则见 `03-data-api-consistency.md` 第 6～7 节。
+- 业务校验失败产生失败结果事件；系统异常抛出并交由 MQ 重试，不能把系统异常吞掉后标记成功。
+
+### 7.3 Nacos 配置
+
+- 本地环境使用独立 Namespace：`erp-local`，Group：`MOTO_ERP`。
+- 共享配置 Data ID：`moto-erp-common.yaml`；服务配置 Data ID：`${spring.application.name}.yaml`。
+- 注册发现和配置使用相同环境隔离，禁止连接默认 Public 空间中的无关实例。
+- 只有显式标注为可刷新的演示配置允许动态刷新；数据库密码、JWT 私钥等不设计为运行时热更新。
+- 密码和密钥通过本地环境变量或挂载文件提供，不写入公共 Nacos 配置。
+
+## 8. 数据与事务架构
+
+- 一个 MySQL 实例中建立 `erp_system`、`erp_sales`、`erp_purchase`、`erp_inventory`、`erp_accounting` 五个业务 Schema。
+- `erp_nacos` 和 `erp_seata` 分别供 Nacos 与 Seata Server 使用，不放业务数据。
+- `erp_sales` 和 `erp_inventory` 建 AT 所需 `undo_log`；其他 Schema 仅在后续实际加入 AT 时添加。
+- 销售确认/取消采用 Seata AT；其他业务只使用本地事务和事件，不扩大全局事务范围。
+- 每个需要发布事件的服务拥有自己的 outbox；每个消费者拥有自己的 inbox 消费记录。
+- 本项目五个业务 Schema 及其自建技术表的所有关系统一采用逻辑外键，包括同 Schema 主从、关联、自引用和库存主数据关系，均不创建数据库 `FOREIGN KEY` 约束；中间件自身 Schema 仍使用对应官方初始化 SQL。
+- 引用完整性由服务的本地事务校验、主数据停用/单据取消、唯一约束、条件更新和显式索引共同保证；P6 以只读 SQL 核对孤儿引用和归属异常，详细规则见 `03-data-api-consistency.md`。
+- 所有跨服务关联使用 ID/业务单号，禁止跨 Schema 外键和报表 Join。看板通过各服务 API 汇总或本服务已有数据计算。
+
+## 9. 前端信息架构
+
+- 登录与当前用户：登录、退出、个人信息、动态菜单。
+- CRM：客户、联系人、商机、跟进记录。
+- 销售：订单列表/编辑/详情、确认、取消、发货及处理状态。
+- 采购：供应商、订单列表/编辑/详情、审批、取消、收货及处理状态。
+- 库存：产品、仓库、实时库存、预占、库存流水。
+- 生产：BOM、生产订单、下达、领料、完工和取消。
+- 财务：应收、应付、收付款核销和余额。
+- 看板：销售/采购金额、库存数量、应收应付余额及异步处理异常提示。
+
+前端只调用网关，不保存服务地址，不在浏览器中存放数据库或中间件凭据。
+
+## 10. 安全、可观测性与容错
+
+详细安全设计见 `04-deployment-and-security.md`，架构约束如下：
+
+- System 使用 RSA 私钥签发 JWT；Gateway 和业务服务使用公钥验证。
+- 业务服务自身执行权限校验，不能只依赖网关或前端。
+- Feign 透传当前用户令牌；MQ 消费者没有用户令牌，按受信任的系统事件处理并记录操作主体为 `SYSTEM`。
+- Actuator 只开放必要健康端点，管理端口和中间件控制台不暴露到非本机地址。
+- 日志使用统一格式并携带 traceId；业务操作补充订单号、指令号、eventId，AT 场景补充 XID。
+- 首版提供 Actuator、日志和 Sentinel 指标；SkyWalking、Prometheus、Grafana 和日志中心不进入首版必做范围。
+
+## 11. 主要取舍
+
+### 微服务而不是模块化单体
+
+单体更适合精简 ERP 本身，但本项目的重要目标是学习真实部署和分布式故障，因此接受额外运维成本，并将服务数限制为 6。
+
+### 单 MySQL 实例而不是每服务独立实例
+
+独立 Schema 已能演示数据所有权和 AT 跨库分支，同时显著降低内存占用。它不代表物理故障隔离，面试时必须主动说明。
+
+### AT 只覆盖库存预占
+
+预占是短操作且要求立即一致，适合作为 AT 教学案例。出入库和财务是较长流程，采用事件驱动更能展示实际工程取舍。
+
+### 自管 Outbox 而不是宣称 MQ 恰好一次
+
+Outbox 解决业务提交与消息发送之间的原子性，Inbox 和业务唯一约束解决重复消费。系统保证的是可恢复的最终一致，而不是端到端恰好一次。
+
+## 12. 阶段 1 架构验证出口
+
+阶段 1 必须完成并记录：
+
+1. 根 POM 依赖树无未解释的核心版本冲突，所有应用可构建。
+2. 网关通过 Nacos 服务发现调用真实 Feign 链路。
+3. Nacos 配置加载和允许范围内的动态刷新可观察。
+4. Seata AT 在两个真实 Schema 中完成提交与强制回滚。
+5. RocketMQ 完成真实生产、消费、重试及重复投递验证。
+6. Sentinel 与网关/业务应用建立真实连接。
+7. 临时兼容性探测代码已移除，最终版本和限制已回写文档。
