@@ -14,15 +14,15 @@
 | 虚拟化 | VMware，虚拟机 |
 | 操作系统 | Ubuntu 24.04.5 LTS，x86-64，内核 6.8.0-151-generic |
 | CPU | 4 vCPU |
-| 内存 | 总计约 7.8 GiB，检查时约 6.5 GiB 可用 |
-| Swap | 4 GiB，检查时未使用 |
-| 磁盘 | 根文件系统共 38 GiB，约 25 GiB 可用 |
+| 内存 | 总计约 7.8 GiB；全栈运行快照见 9.3 |
+| Swap | 4 GiB；全栈运行快照见 9.3 |
+| 磁盘 | 根文件系统共 38 GiB；基线时约 25 GiB 可用，全栈运行快照见 9.3 |
 | Docker 数据 | `/var/lib/docker`，overlayfs |
 | 局域网接口 | `ens160=192.168.1.2/24`，当前由 DHCP 分配 |
 | WireGuard 接口 | `wg0=10.13.13.5/32` |
 | 时间 | `Etc/UTC`，系统时钟已同步，NTP 服务 active |
-| Java | Eclipse Temurin OpenJDK 25.0.5 |
-| Maven | Apache Maven 3.10.0 |
+| Java | 构建 Eclipse Temurin OpenJDK 25.0.5+8；容器运行 Temurin 25.0.5.1+2 |
+| Maven | 宿主 Apache Maven 3.10.0；项目 `./mvnw` 使用 Maven 3.9.11（wrapper 脚本 3.3.4） |
 | Docker | 29.1.3，服务 active/enabled |
 | Docker Compose | v2.40.3 |
 | Node.js | v26.13.0、npm 11.20.0；`libatomic.so.1` 已修复，可直接运行 |
@@ -30,22 +30,26 @@
 | Git | 已初始化 `main`，已配置当前仓库作者；`main` 跟踪 `origin/main` |
 | GitHub | `git@github.com:qpzer/MotoERP.git`，SSH 认证及推送已验证；阶段 0 文档基线已推送 |
 
-首版按 **4 vCPU + 8 GiB 内存**设计。若虚拟硬件再次调整，P1 必须重新执行资源和启动验证，不能只修改本表。
+首版按 **4 vCPU + 8 GiB 内存**设计。若虚拟硬件再次调整，必须重新执行资源和启动验证，不能只修改本表。
 
-Node.js 运行故障已由用户修复；实测 `node --version`、`npm --version` 可直接执行，`libatomic.so.1` 解析到 `/lib/x86_64-linux-gnu/libatomic.so.1`，不再需要临时动态库路径。P1 仍须在前端工程建立后验证标准生产构建，不能以版本命令成功代替构建验收，也不静默降级 Node 或绕过构建。
+Node.js 运行故障已由用户修复；实测 `node --version`、`npm --version` 可直接执行，`libatomic.so.1` 解析到 `/lib/x86_64-linux-gnu/libatomic.so.1`，不再需要临时动态库路径。前端已在 Node 26.13.0 下完成标准生产构建并生成 Nginx 运行镜像；不以版本命令成功代替构建验收，也不静默降级 Node 或绕过构建。
 
 ## 2. 部署组件与版本基线
 
 | 组件 | 基线 | 首版部署方式 | 主要用途 |
 | --- | --- | --- | --- |
-| MySQL | **9.7.4 LTS**，`mysql:9.7.4` | 单容器、本项目独立命名卷 | 业务、Nacos、Seata 数据 |
-| Redis | P1 锁定稳定版本 | 单容器、命名卷 | JWT 注销、必要缓存 |
-| Nacos | 3.1.1 | 单节点、MySQL 存储、开启认证 | 注册发现、配置中心 |
-| Seata Server | 2.5.0 | 单 TC、DB 存储、注册到 Nacos | AT 全局事务协调 |
-| RocketMQ | 5.3.1 | 单 NameServer、Broker 及所需 Proxy | 异步命令与事件 |
-| Sentinel Dashboard | 1.8.9 | 单实例，仅 VM 回环地址 | 规则演示与运行观察 |
-| 6 个应用服务 | 项目构建 | 各一个容器实例 | ERP 业务与接入 |
-| 前端 Nginx | P1 锁定稳定镜像 | 单容器 | 托管 Vue 构建产物、反代 Gateway |
+| MySQL | **9.7.4 LTS**，`mysql:9.7.4` | 单容器、本项目独立命名卷 `moto-erp-mysql-data` | 业务、Nacos、Seata 数据 |
+| Redis | 8.2.2，`redis:8.2.2` | 单容器、命名卷 `moto-erp-redis-data` | JWT 注销、必要缓存 |
+| Nacos | 3.1.1，`nacos/nacos-server:v3.1.1`；镜像内 Connector/J 8.2.0 | 单节点、MySQL 存储、开启认证 | 注册发现、配置中心 |
+| Seata Server | 2.5.0，`apache/seata-server:2.5.0`；JDBC Connector/J 9.7.0 | 单 TC、DB 存储、注册到 Nacos | AT 全局事务协调 |
+| Seata Console | 2.5.0，`apache/seata-naming-server:2.5.0` | 独立容器，仅回环发布 7091 | 控制台观察（官方标记 experimental） |
+| RocketMQ | 5.3.1，`moto-erp/rocketmq:5.3.1`（基于 `apache/rocketmq:5.3.1`） | 单 NameServer、Broker 及 Proxy | 异步命令与事件 |
+| Sentinel Dashboard | 1.8.9，独立 Temurin 8 容器 | 单实例，仅 VM 回环地址 8858 | 规则演示与运行观察 |
+| 应用框架 | Spring Boot 4.0.10、Spring Cloud 2025.1.5、SCA 2025.1.0.0 | 构建进各应用镜像 | 业务服务基础框架 |
+| 应用数据访问与迁移 | MyBatis-Plus 3.5.17、Flyway 11.14.1、Connector/J 26.10.0 | 构建进各应用镜像 | ORM、Schema 迁移、JDBC |
+| 6 个应用服务 | 项目构建，Temurin 25.0.5.1 运行 | 各一个容器实例 | ERP 业务与接入 |
+| 前端 Nginx | 1.28.0，`nginx:1.28.0-alpine` | 单容器 | 托管 Vue 构建产物、反代 Gateway |
+| 前端构建 | Node 26.13.0、npm 11.20.0 | 多阶段构建 | 生成静态产物 |
 
 约束：
 
@@ -70,48 +74,75 @@ Version:     mysqld Ver 9.7.4 for Linux on x86_64 (MySQL Community Server - GPL)
 
 实施规则：
 
-1. Compose 使用精确标签 `mysql:9.7.4` 和 `pull_policy: if_not_present` 复用本机镜像，避免不必要的重复拉取；P1 核对实际摘要仍与上述记录一致，发生镜像变化时重新验收。
+1. Compose 使用精确标签 `mysql:9.7.4` 和 `pull_policy: if_not_present` 复用本机镜像，避免不必要的重复拉取；本次已核对实际 RepoDigest 与 2.2 节记录一致，发生镜像变化时重新验收。
 2. **只复用镜像，不直接复用旧数据目录。** 本项目使用新的独立命名卷，不挂载 MySQL 8.x 或其他项目的既有数据卷；升级、迁移或复用旧数据不属于首版隐式启动流程。
-3. 根 POM 统一检查并锁定业务服务实际使用的 MySQL Connector/J 版本，优先采用 Spring Boot 4.0.x 管理且经实测支持 MySQL 9.7.4 的版本。不得要求业务驱动仅因历史习惯停留在 8.x。
-4. P1 检查 Nacos 3.1.1 和 Seata 2.5.0 镜像内的实际 JDBC 驱动。Seata 如需补充驱动，按其官方“2.5 及以上版本放入 `lib`”的方式实施并固定版本，不盲目替换其他运行库。
-5. P1 必须依次通过：MySQL 空卷初始化和重启持久化、Nacos 官方 Schema 初始化及配置读写/重启保留、Seata DB 存储及真实 AT 提交/强制回滚，以及使用实际 Flyway/Connector/J 版本完成最小空 Schema 迁移和代表性 JDBC CRUD 探测。五个业务 Schema 的完整 Flyway 迁移及业务 CRUD 由 P2-01 继续验收。
-6. 若兼容验证失败，先采用对应组件的官方兼容方案并记录证据；仍无法通过时向用户报告，另行确认是否回退到 MySQL 8.4 LTS，不静默改版本或删减中间件。
+3. 根 POM 已锁定业务服务使用 MySQL Connector/J **26.10.0**，并在 MySQL 9.7.4 上完成迁移与代表性 JDBC CRUD。不得要求业务驱动仅因历史习惯停留在 8.x。
+4. Nacos 3.1.1 镜像内实际为 Connector/J **8.2.0**，沿用镜像自带驱动，不替换。Seata 2.5.0 官方 FAQ 写“2.5 及以上版本放入 `lib`”，实际镜像目录为 `/seata-server/libs`；本项目把固定版本 `mysql-connector-j-9.7.0.jar` 挂载到该目录，并用 SHA-256 校验，不盲目替换其他运行库。
+5. P1 最终验收已在全新 `moto-erp-mysql-data` 卷（2026-12-05T14:04:03Z 创建）上覆盖并通过：MySQL 9.7.4 初始化、重启持久化、Nacos 10 张官方表、Seata 5 张官方表、最小权限账号和 root 仅本机；`erp_sales` 仅 `flyway_schema_history` 和 `undo_log`，`erp_inventory` 仅 `flyway_schema_history`、`inbox_message` 和 `undo_log`，其余业务 Schema 无 P1 表或 P1 Flyway 记录（仅保留空的 `flyway_schema_history`），全部项目 Schema 无物理外键。Flyway 11.14.1 / Connector/J 26.10.0 的迁移和代表性 JDBC CRUD 已在 P1 期间验证；五个业务 Schema 的完整业务建表和 CRUD 仍由 P2-01 继续验收。
+6. Flyway 11.14.1 启动日志明确警告：MySQL 9.7 高于其 verified 版本（日志原文为 `latest verified version of MySQL is 8.1`；官方文档当前列出的 MySQL verified 版本最高为 9.4）。两者都低于 9.7，实测迁移和 CRUD 成功不等于官方认证支持；本项目不回退 MySQL，也不把该警告写成“官方兼容”。
+7. 若后续兼容验证失败，先采用对应组件的官方兼容方案并记录证据；仍无法通过时向用户报告，另行确认是否回退到 MySQL 8.4 LTS，不静默改版本或删减中间件。
 
-上述检查目前只证明本机镜像身份及 `mysqld` 可执行，**尚未启动本项目完整数据库和中间件链路**。
+上述检查已在 P1-07 最终新命名卷和 `ERP_MAVEN_MODE=clean-verify` 干净构建下复验通过；本文资源与验收数据取自最终运行。
+
+### 2.2 已核实镜像摘要
+
+以下为本机实际镜像的 `RepoDigests`（`linux/amd64`）：
+
+| 镜像 | RepoDigest |
+| --- | --- |
+| `mysql:9.7.4` | `mysql@sha256:1f2ca53a9e94ff9f1f313099fa7dc7fb2f72e180ca5b2ef83574031e451bbbf1` |
+| `redis:8.2.2` | `redis@sha256:9c95d90b51312dc91205f4245991c6c09fca34ee829e6d76d710740e2e726867` |
+| `nacos/nacos-server:v3.1.1` | `nacos/nacos-server@sha256:1449f413949e5b2e448e258b9b5e4d8a7c1a8413e597fea36b55dcd53217c115` |
+| `apache/seata-server:2.5.0` | `apache/seata-server@sha256:9e5fa6c2b6e6c5a70a1d478a568def7e42d941d253e46f27e6601b37581d61c0` |
+| `apache/seata-naming-server:2.5.0` | `apache/seata-naming-server@sha256:9eb02bc75f353b385b9bf0f386c14beedb1ff708c03c181f3e6ca7934f5cc984` |
+
+`moto-erp/*:local` 由本项目源码构建，没有远端 registry 摘要；RocketMQ 和 Sentinel 的本地镜像分别基于 `apache/rocketmq:5.3.1` 和 `eclipse-temurin:8-jre-jammy`。Compose 注释中的 index digest 与上表 RepoDigest 是不同标识，实际复用校验以 `docker image inspect` 的 RepoDigest 与 `scripts/preflight.sh` 记录为准。基础镜像仍使用官方系列标签；这些标签未来可能指向新补丁，干净环境重建时须复核实际运行时版本与摘要。本次离线导入镜像的本地摘要与官方 index 不同，因此未在 `FROM` 中强行加入官方 index digest，避免本机构建误触发网络拉取。
 
 ## 3. 目标文件布局
 
-以下是实施阶段需要形成的部署文件，当前尚未创建：
+以下为当前主要部署文件；P1 临时证据脚本 `scripts/p1-verify.sh` 已移除。
 
 ```text
 deploy/
 ├── compose/
-│   ├── docker-compose.yml
-│   └── .env.example
+│   ├── docker-compose.yml              # include 三个片段
+│   ├── mysql-nacos-seata.compose.yml
+│   ├── middleware.compose.yml
+│   ├── application.compose.yml
+│   ├── .env.example
+│   └── .gitignore
 ├── mysql/
-│   ├── init/
-│   └── conf/
+│   ├── conf/moto-erp.cnf
+│   └── init/{01-schemas.sql,02-accounts.sh,03-nacos-schema.sh,04-seata-schema.sh}
 ├── nacos/
 │   ├── config/
-│   └── init/
+│   └── init/{mysql-schema.sql,bootstrap.sh}
 ├── seata/
-│   └── init/
+│   ├── conf/{application.yml,console-application.yml}
+│   ├── init/{mysql.sql,vgroup-mapping.sql}
+│   └── lib/mysql-connector-j-9.7.0.jar(+.sha256)
 ├── rocketmq/
-└── security/
-    └── README.md
+│   ├── Dockerfile
+│   ├── conf/
+│   └── README.md
+├── sentinel/
+│   ├── Dockerfile
+│   ├── docker-entrypoint.sh
+│   ├── sentinel-dashboard-1.8.9.jar(+.sha256)
+│   └── README.md
+├── nginx/default.conf
+└── security/README.md
 scripts/
+├── preflight.sh
+├── start-infrastructure.sh
 ├── start.sh
 ├── stop.sh
-├── init-demo.sh
-├── reset-demo.sh
 ├── smoke.sh
-└── demo/
-    ├── seata-rollback.sh
-    ├── mq-recovery.sh
-    └── sentinel.sh
+├── rocketmq-smoke.sh
+└── sentinel-smoke.sh
 ```
 
-脚本名称是规划契约；若实施中更名，必须同步更新待办和演示手册。`deploy/security/README.md` 只说明本地密钥生成和挂载方法，不保存私钥。
+`init-demo.sh`、`reset-demo.sh` 和 `scripts/demo/*` 属 P6-02/P6-04 交付，当前不在 P1 文件清单中，不以规划名代替当前实际文件。`deploy/security/README.md` 只说明 SSH 隧道和本地密钥挂载方法，不保存私钥。
 
 ## 4. VM 与 Compose 网络
 
@@ -136,9 +167,13 @@ scripts/
 | --- | ---: | --- | --- |
 | 前端 Nginx | 5173 | `192.168.1.2`、`10.13.13.5` | 局域网和 WireGuard 访问端 |
 | Gateway | 8080 | `192.168.1.2`、`10.13.13.5` | 局域网和 WireGuard 访问端 |
-| Nacos Console | 8848 | `127.0.0.1` | 仅 VM 本机及 SSH 隧道 |
-| Seata Console | 7091 | `127.0.0.1` | 仅 VM 本机及 SSH 隧道 |
+| Nacos Console | 8848 | `127.0.0.1` | 仅 VM 本机及 SSH 隧道；容器内 Console 监听 8080 |
+| Seata Console | 7091 | `127.0.0.1` | 仅 VM 本机及 SSH 隧道；容器内 `seata-naming-server` 监听 8081 |
 | Sentinel Dashboard | 8858 | `127.0.0.1` | 仅 VM 本机及 SSH 隧道 |
+
+Nacos 3.x 的 Server 与 Console 端口不同：Server/client 使用容器内 8848 和 gRPC 9848，Console 使用容器内 8080。宿主机仅把 8848 映射到 Console 8080，因此通过 SSH 隧道访问 `127.0.0.1:8848` 看到的是 Console，不是 Nacos Server 的 8848。容器内 Server 8848/9848 不对宿主机发布。
+
+Seata TC 使用容器内 8091；Console 由独立 `apache/seata-naming-server:2.5.0` 容器提供，容器内 8081 映射到宿主 `127.0.0.1:7091`，未占用 TC 的 8091。Seata 官方将 Console 标记为 experimental；最终验收已验证控制台页面和登录 API，TC 全局事务列表接入不在 P1 范围。
 
 前端和 Gateway 的 Compose 端口映射采用以下形式，不能只绑定 `0.0.0.0`：
 
@@ -154,7 +189,7 @@ services:
       - "10.13.13.5:8080:8080"
 ```
 
-最终服务名和容器端口以 P1 实际 Compose 为准，但双地址绑定原则不得省略。
+实际 Compose 已按上述双地址绑定并通过启动脚本检查；后续修改不得省略双地址原则。
 
 Nacos Client gRPC、Seata TC、RocketMQ NameServer/Broker/Proxy、MySQL 和 Redis 的端口只在容器内部网络开放。确需 VM 调试时必须单独评审并绑定 `127.0.0.1`，不能为了方便直接开放整个端口段。
 
@@ -174,7 +209,19 @@ CORS 允许上述两个前端 Origin，通过本地环境变量注入；不使�
 - 只开放 5173、8080 及现有 SSH 所需端口；按 `ens160/wg0` 接口和实际访问来源收敛规则，其他入站端口默认拒绝。
 - 不在未确认现有 SSH 访问的情况下启用可能断开远程会话的防火墙规则。
 - MySQL 3306、Redis 6379、RocketMQ 9876/109xx、Seata 8091 和业务服务 8081～8085 不得通过两个外部地址访问。
-- 中间件控制台通过 SSH 隧道访问，例如将本地 8848、7091、8858 转发到 VM 回环地址；使用局域网或 WireGuard 地址建立 SSH 会话均可。
+- 中间件控制台通过 SSH 隧道访问；使用局域网或 WireGuard 地址建立 SSH 会话均可。一次建立全部隧道：
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 8848:127.0.0.1:8848 \
+  -L 7091:127.0.0.1:7091 \
+  -L 8858:127.0.0.1:8858 \
+  <vm-user>@192.168.1.2
+```
+
+WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立单条隧道，例如 `ssh -N -o ExitOnForwardFailure=yes -L 8848:127.0.0.1:8848 <vm-user>@192.168.1.2`。隧道只转发 VM 回环端口，不改变 Compose 绑定；关闭 SSH 会话即停止访问。
+
+最终验收已使用临时 ed25519 密钥实际建立到 VM `127.0.0.1` 的 Nacos 8848、Seata 7091、Sentinel 8858 三条转发，三个控制台均返回 HTTP 200；测试后已恢复 `authorized_keys` 原内容并删除临时密钥，未保留额外密钥或隧道进程。
 
 ## 5. 初始化与启动顺序
 
@@ -182,28 +229,34 @@ CORS 允许上述两个前端 Origin，通过本地环境变量注入；不使�
 
 1. 检查 Ubuntu、4 vCPU、约 8 GiB 内存、Swap、可用磁盘和 Docker 状态。
 2. 检查 `192.168.1.2`、`10.13.13.5`、SSH、NTP 和 5173/8080 等端口占用。
-3. 复验 `node --version`、`npm --version` 及 `libatomic.so.1` 的系统解析；前端工程建立后执行真实生产构建，不再安排临时动态库绕过方案。
+3. 复验 `node --version`、`npm --version` 及 `libatomic.so.1` 的系统解析；前端标准生产构建已在 Node 26.13.0 下通过，不再安排临时动态库绕过方案。
 4. 使用 `docker image inspect mysql:9.7.4` 核对本机镜像、`linux/amd64` 架构和记录摘要；Compose 必须固定 `mysql:9.7.4` 及 `pull_policy: if_not_present`，不得改用漂浮标签。
 5. 检查 Git 作者信息和 `git ls-remote git@github.com:qpzer/MotoERP.git`，但不读取私钥或输出认证材料。
 6. 根文件系统可用空间低于 5 GiB 时停止全量部署并报告，不使用全局 Docker 清理释放空间。
+7. 旧 `mysql` 容器已停止，旧卷 `mysql_mysql-data` 保留；后续不得删除、迁移或复用其卷，也不得把它接入本项目 Compose。
 
 ### 5.2 启动顺序
 
-1. 使用本项目新的独立命名卷启动 `mysql:9.7.4` 和 Redis，等待真实健康检查通过；不得自动挂载或升级旧项目数据卷。
-2. 执行基础设施初始化：创建独立 Schema 和最小权限账号，在 MySQL 9.7.4 上执行 Nacos 3.1.1、Seata 2.5.0 各自版本的官方 SQL。
-3. 启动 Nacos，等待控制台和客户端所需端口可用，导入版本化配置，并实际验证配置写入、读取和重启后保留。
-4. 启动 Seata Server、RocketMQ 和 Sentinel Dashboard，验证 Seata DB 存储和 TC 注册、Broker 集群状态及 Topic 自动创建策略；随后由 P1-04 验证真实 AT 提交和强制回滚。
-5. 启动业务服务；确认实际 Flyway 与 Connector/J 版本支持 MySQL 9.7.4 后，由各服务执行自己的 Schema 迁移和 AT `undo_log` 初始化。
-6. 启动 Gateway 和前端，检查所有服务注册、健康状态和双地址绑定。
-7. 执行幂等演示数据初始化，再通过两个 VM 地址运行真实 API/UI 冒烟链路。
+实际入口为 `scripts/start.sh`，顺序如下：
+
+1. `scripts/preflight.sh` 检查 Ubuntu、4 vCPU、约 8 GiB 内存、Swap、磁盘、`192.168.1.2`/`10.13.13.5`、NTP、5173/8080、Docker、镜像摘要和部署文件；根文件系统低于 5 GiB 时失败退出。
+2. `./mvnw -B -DskipTests package` 完成全量后端构建；可用 `ERP_MAVEN_MODE=verify` 或 `clean-verify` 改为验证模式。构建后检查 7 个模块均产出 jar。
+3. 构建 Compose 镜像；BuildKit 不可用时回退到旧构建器并使用本地基础镜像。构建失败或超时即停止，不启动半套服务。
+4. `scripts/start-infrastructure.sh` 启动 MySQL 9.7.4 和 Redis，等待健康检查；核对 MySQL 版本、7 个 Schema、Nacos 10 张官方表、Seata 5 张官方表及种子行、最小权限账号和 root 仅本机。随后重启 MySQL 验证命名卷持久化。
+5. 启动 Nacos，执行 `bootstrap.sh` 创建 `erp-local` Namespace、`MOTO_ERP` Group 和配置，重启 Nacos 验证 Namespace/配置保留。
+6. 启动 Seata TC，核对 `erp_seata` 表、`/seata-server/libs/mysql-connector-j-9.7.0.jar` 和 Nacos 中 `seata-server` 注册；再启动独立 `seata-console` 并检查 `127.0.0.1:7091`。
+7. 启动 RocketMQ NameServer、Broker、Proxy 和 Sentinel Dashboard，等待各自健康检查；NameServer 的 MQAdmin 健康检查在 4 vCPU 上可能超时，脚本保留功能性 MQ 检查，但不会跳过 Broker 健康检查。
+8. 逐个启动应用：gateway、system、crm-sales、purchase、inventory-mes、accounting、frontend；每个服务等待 readiness 后再启动下一个。
+9. 检查 5173/8080 同时绑定 `192.168.1.2` 和 `10.13.13.5`；启动完成后由操作者运行 `scripts/smoke.sh` 做验收。P1 临时证据脚本 `scripts/p1-verify.sh` 已移除。
+10. 演示数据初始化尚未实现，属 P6-02；当前启动流程不隐式插入演示订单。
 
 `depends_on` 只能表达顺序，不能代替健康检查和失败提示。启动脚本应在失败时指出具体组件和日志位置，不能无限等待。任一 MySQL 兼容检查失败时停止后续扩链并报告，不能跳过失败组件后继续宣称 P1 通过。
 
 ### 5.3 数据库初始化分工
 
-- MySQL 初始化脚本：只负责 Schema、服务账号和权限，不承载业务表。
-- Nacos/Seata：使用与所锁定版本匹配的官方 SQL，保存于各自版本化初始化目录；官方 SQL 能在 MySQL 9.7.4 完整执行才算通过，不能只检查建库成功。
-- 业务表：由各服务自己的 Flyway migration 创建，必须从空 Schema 全量执行成功。
+- MySQL 初始化脚本：创建 `erp_system`、`erp_sales`、`erp_purchase`、`erp_inventory`、`erp_accounting`、`erp_nacos`、`erp_seata` 七个 Schema、同名的仅限本 Schema 账号和权限，不承载业务表。已实测每个账号只能看到自己的 Schema，root 仅限 localhost。
+- Nacos/Seata：使用与所锁定版本匹配的官方 SQL，保存于各自版本化初始化目录；Nacos 3.1.1 的 10 张表和 Seata 2.5.0 的 5 张表已在 MySQL 9.7.4 完整执行并通过重启持久化检查。
+- 业务表：由各服务自己的 Flyway 11.14.1 migration 创建。P1 已用最小空 Schema 迁移和代表性 JDBC CRUD 验证；五个业务 Schema 的完整建表和业务 CRUD 由 P2-01 继续。
 - `undo_log`：由 `erp-crm-sales` 和 `erp-inventory-mes` 的迁移分别创建在 `erp_sales`、`erp_inventory`。
 - 演示数据：独立于 Schema migration，使用显式 `demo` 初始化流程；不得让常规启动隐式插入演示订单。
 
@@ -271,7 +324,7 @@ CORS 允许上述两个前端 Origin，通过本地环境变量注入；不使�
 - Seata 控制台设置本地凭据，TC 仅在内部网络开放。
 - MySQL、Redis 不暴露到 VM 外部；Redis 设置本地密码并仅开放必要命令面。
 - RocketMQ 首版通过容器内部网络隔离，不向局域网或 WireGuard 发布端口；ACL 不列入首版必做范围。
-- Sentinel、Nacos、Seata 控制台只绑定 `127.0.0.1`，通过 SSH 隧道访问。
+- Sentinel、Nacos、Seata 控制台只绑定 `127.0.0.1`，通过 SSH 隧道访问；Sentinel Dashboard 的本地用户名和密码都是必需项，缺少任一项、密码仍为上游 `sentinel` 默认值或 `.env.example` 占位符时容器启动失败，不存在回退到 `sentinel/sentinel` 的路径。
 - Actuator 只开放 `health/readiness`、`health/liveness` 和经过评审的指标端点，不开放 `env`、`configprops`、`heapdump`。
 - 日志统一脱敏密码、Authorization、JWT、私钥、数据库连接串和密钥材料。
 
@@ -294,31 +347,41 @@ CORS 允许上述两个前端 Origin，通过本地环境变量注入；不使�
 
 ### 9.3 4 核 8 GiB 资源预算
 
-以下为 P1 的初始预算范围，不是未经实测的性能承诺；最终限制以全组件启动结果为准：
+以下为当前 Compose 实际 `mem_limit` 合计，不等于实测 RSS；实测占用低于上限：
 
-| 资源组 | 初始内存预算 | 说明 |
+| 资源组 | Compose 内存上限 | 说明 |
 | --- | ---: | --- |
-| Ubuntu、SSH、Docker 及突发余量 | 约 1.5 GiB | 不把 Swap 当作可持续内存使用 |
-| MySQL 9.7.4 | 640～768 MiB | 单实例、小缓冲池，仅学习演示；P1 按 9.7.4 实测调整，不套用 8.x 内存结论 |
-| Nacos | 640～768 MiB | 单节点，JVM 堆小于容器上限 |
-| Seata Server | 512～640 MiB | 单 TC 演示配置，不照搬生产容量建议 |
-| RocketMQ 全组件 | 约 1～1.25 GiB | NameServer、Broker、Proxy 合计 |
-| 6 个应用服务 | 合计约 1.5～2 GiB | 单实例、小堆，按实际负载分别调整 |
-| Redis、Sentinel、Nginx | 合计约 384～512 MiB | 不启用额外监控组件 |
+| MySQL 9.7.4 | 768 MiB（reservation 512 MiB） | 单实例、小缓冲池 |
+| Nacos | 768 MiB（reservation 512 MiB） | JVM `-Xms448m -Xmx448m` |
+| Seata TC + Console | 640 + 320 MiB | TC JVM `-Xmx384m`；Console 独立容器 `-Xmx192m` |
+| RocketMQ 全组件 | 1280 MiB | NameServer 256 + Broker 640 + Proxy 384 |
+| 6 个应用服务 | 2496 MiB | gateway 384、system 320、sales 512、purchase 384、inventory 512、accounting 384 |
+| Redis、Sentinel、Nginx | 544 MiB | Redis 160、Sentinel 288、Nginx 96 |
+| 合计 | 6816 MiB | 另需为 Ubuntu、SSH、Docker 预留主机内存 |
+
+最终验收快照（2026-12-05，`ERP_MAVEN_MODE=clean-verify` 干净构建、全新 `moto-erp-mysql-data` 卷，16 个容器全部 healthy）：
+
+- `MemAvailable` 约 **2227 MiB**，Swap 已用约 **264.6 MiB**（总量 4096 MiB）。
+- `oom_kill` 计数为 **0**，无容器 `OOMKilled`。
+- 根文件系统剩余约 **7.8 GiB**（使用率 79%）。
+- 容器 RSS 合计约 **4.4 GiB**；其中 Nacos 约 714 MiB、RocketMQ Broker 约 454 MiB、Seata TC 约 407 MiB。
+
+RocketMQ Broker 默认在根盘使用率超过 90% 时拒绝写入。最终验收首次冒烟时使用率曾达到 91%，定向清理本项目旧构建的悬空镜像后恢复至 79%，重跑 `scripts/smoke.sh` 全部通过。部署前应保证构建完成后仍有足够磁盘余量。
 
 执行规则：
 
 1. 为每个 Java 容器设置合理的 `Xmx` 和 Compose 内存限制，堆、元空间、直接内存和线程栈都要纳入容器上限。
 2. 全量 Maven/Node 构建尽量与全业务运行错峰，避免 4 vCPU 和内存同时打满。
-3. P1 记录全组件启动后的内存、Swap、OOM 和磁盘基线；若频繁换页或 OOM，先报告实测数据，再与用户协商调整 VM 资源或非必要控制台。
+3. 全组件启动后记录内存、Swap、OOM 和磁盘基线；若频繁换页或 OOM，先报告实测数据，再与用户协商调整 VM 资源或非必要控制台。
 4. 不减少已承诺的 6 个应用和核心中间件来掩盖容量问题，不通过 Swap 持续增长宣称运行成功。
 5. Maven 本地仓库、npm 缓存、Docker 镜像和命名卷纳入磁盘监控；只能清理由本项目明确产生且确认不需要的文件。
 
 ## 10. 数据持久化、停机与重置
 
-- MySQL 9.7.4、Redis、Nacos/Seata 所需数据使用明确命名卷；MySQL 卷必须专用于本项目并在 P1 记录实际名称。
+- 本项目命名卷：`moto-erp-mysql-data`（MySQL）、`moto-erp-redis-data`（Redis）、`moto-erp-rocketmq-broker-store`、`moto-erp-rocketmq-nameserver-logs`、`moto-erp-rocketmq-broker-logs`、`moto-erp-rocketmq-proxy-logs`、`moto-erp-seata-logs`、`moto-erp-seata-console-logs`、`moto-erp-sentinel-logs`。MySQL 卷专用于本项目。
 - 复用本机 `mysql:9.7.4` 镜像不等于复用数据卷；不得直接挂载 MySQL 8.x 或其他项目的数据目录，也不得未经确认执行数据库升级或迁移。
-- `stop.sh` 默认保留数据；`reset-demo.sh` 才是显式破坏性操作。
+- 本机另有一个名为 `mysql` 的旧容器（`mysql:9.7.4`），当前已停止（`Exited (0)`），其旧卷 `mysql_mysql-data` 保留。本项目只停止该容器，未删除、未迁移、未复用其卷；P1 只操作 `moto-erp-*` 容器和卷。
+- `stop.sh` 默认保留数据，只停止 Compose 项目 `moto-erp` 的容器；`reset-demo.sh` 属 P6-02，当前未提供。
 - 重置脚本必须打印将删除的演示 Schema/数据范围，并要求输入指定确认文本。
 - 重置优先停止业务容器，仅重建五个业务 Schema 并重新迁移/播种；不默认删除其他 Docker 资源。
 - 虚拟机关机或快照前先正常停止应用和中间件，避免 Seata/RocketMQ/MySQL 在写入过程中被强制断电。
@@ -338,7 +401,16 @@ CORS 允许上述两个前端 Origin，通过本地环境变量注入；不使�
 
 ## 12. 部署验收
 
-P1 和最终交付分别执行适用部分：
+P1 和最终交付分别执行适用部分。截至 P1 最终验收，第 1～6、8、10 项、第 7 项的真实 API/CORS 部分、第 9 项的单服务重启恢复、第 11 项的数据持久化均已执行并通过；第 12 项的适用配置一致性已核对。登录属于 P2，Accounting 消息积压/恢复属于 P4，重置脚本属于 P6，均不纳入 P1 完成声明。最终新命名卷和干净构建已复验。
+
+P1 期间与最终验收的实际结果：
+
+- **最终构建与卷**：从源码执行 `ERP_MAVEN_MODE=clean-verify ./scripts/start.sh`，在全新 `moto-erp-mysql-data` 卷（2026-12-05T14:04:03Z 创建）上初始化 MySQL 9.7.4；16 个容器全部 healthy，`scripts/smoke.sh` 全部通过。
+- **默认拒绝与日志**：两个 VM 地址上的业务请求返回 403，健康端点返回 200；应用 jar/源码无 P1 类或 `/internal/p1`，运行日志无默认生成密码、P1 调用或 binding 残留，数据库无 `p1_` 表/P1 Flyway 历史。
+- **SSH 隧道**：使用临时密钥实测 Nacos、Seata、Sentinel 三条本地转发均返回 200；测试后恢复 `authorized_keys` 原内容并删除临时密钥。
+- **Seata AT**：同一 XID 在 `erp_sales` 和 `erp_inventory` 各写入一条记录并全局提交，提交后两端 `undo_log` 均为 0；`forceRollback=true` 时请求返回 5xx，两个分支均执行 `Branch Rollbacked`，`undo_log` 清零。日志可见同一 XID 和同一 traceId。
+- **RocketMQ**：同一 `eventId` 首次消费只产生 1 条业务 effect 和 1 条 Inbox；重复投递不增加；异常消息重试至少 2 次后成功；同一 `eventId` 不同 payload 触发 `EVENT_ID_PAYLOAD_CONFLICT`，不覆盖已存 `payload_hash`、不产生新业务效果；消费端恢复生产者 `traceId`。最终冒烟再次完成真实 CLI 发送、消费和 Proxy 发送。
+- **Sentinel**：1.8.9 Dashboard 在 `127.0.0.1:8858` 健康运行，使用本地非默认密码登录成功，默认 `sentinel/sentinel` 登录被拒绝，6 个业务应用均可见；`scripts/sentinel-smoke.sh` 在容器内读取凭据并验证默认密码拒绝，宿主机不输出凭据；控制台不能经两个外部地址访问。限流/熔断规则下发属于 P6-01，不属于 P1。
 
 1. 从只有源码、文档和本地环境变量的状态开始，按命令完成构建和启动。
 2. Node.js/npm 无需临时动态库路径即可直接运行，后端和前端标准生产构建通过。

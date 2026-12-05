@@ -1,0 +1,9 @@
+[mysqld]
+character-set-server = utf8mb4
+collation-server = utf8mb4_0900_ai_ci
+default-time-zone = '+00:00'
+skip-name-resolve
+max_connections = 200
+innodb_buffer_pool_size = 256M
+innodb_flush_log_at_trx_commit = 2
+performance_schema = OFF

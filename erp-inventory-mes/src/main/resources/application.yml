@@ -1,0 +1,140 @@
+server:
+  port: 8084
+  shutdown: graceful
+  error:
+    include-message: never
+
+spring:
+  application:
+    name: erp-inventory-mes
+  main:
+    banner-mode: off
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  config:
+    import:
+      - nacos:moto-erp-common.yaml?group=MOTO_ERP&refreshEnabled=true
+      - nacos:${spring.application.name}.yaml?group=MOTO_ERP&refreshEnabled=true
+  nacos:
+    server-addr: ${NACOS_SERVER_ADDR:nacos:8848}
+    username: ${NACOS_USERNAME:}
+    password: ${NACOS_PASSWORD:}
+    config:
+      server-addr: ${SPRING_CLOUD_NACOS_CONFIG_SERVER_ADDR:${NACOS_SERVER_ADDR:nacos:8848}}
+      namespace: ${SPRING_CLOUD_NACOS_CONFIG_NAMESPACE:erp-local}
+      group: ${SPRING_CLOUD_NACOS_CONFIG_GROUP:MOTO_ERP}
+      username: ${SPRING_CLOUD_NACOS_CONFIG_USERNAME:${NACOS_USERNAME:}}
+      password: ${SPRING_CLOUD_NACOS_CONFIG_PASSWORD:${NACOS_PASSWORD:}}
+      refresh-enabled: true
+      import-check:
+        enabled: true
+  cloud:
+    nacos:
+      server-addr: ${NACOS_SERVER_ADDR:nacos:8848}
+      username: ${NACOS_USERNAME:}
+      password: ${NACOS_PASSWORD:}
+      discovery:
+        server-addr: ${SPRING_CLOUD_NACOS_DISCOVERY_SERVER_ADDR:${NACOS_SERVER_ADDR:nacos:8848}}
+        namespace: ${SPRING_CLOUD_NACOS_DISCOVERY_NAMESPACE:erp-local}
+        group: ${SPRING_CLOUD_NACOS_DISCOVERY_GROUP:MOTO_ERP}
+        username: ${SPRING_CLOUD_NACOS_DISCOVERY_USERNAME:${NACOS_USERNAME:}}
+        password: ${SPRING_CLOUD_NACOS_DISCOVERY_PASSWORD:${NACOS_PASSWORD:}}
+        fail-fast: true
+        register-enabled: true
+    sentinel:
+      eager: true
+      transport:
+        dashboard: ${SENTINEL_DASHBOARD:sentinel:8858}
+        port: 8719
+    stream:
+      default-binder: rocketmq
+      rocketmq:
+        binder:
+          name-server: ${ROCKETMQ_NAMESERVER:rocketmq-nameserver:9876}
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:mysql}:${MYSQL_PORT:3306}/${ERP_INVENTORY_DB_SCHEMA:erp_inventory}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&sslMode=DISABLED&allowPublicKeyRetrieval=true
+    username: ${ERP_INVENTORY_DB_USERNAME:erp_inventory}
+    password: ${ERP_INVENTORY_DB_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      pool-name: erp-inventory-pool
+      maximum-pool-size: 5
+      minimum-idle: 1
+      connection-timeout: 5000
+      validation-timeout: 3000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+    validate-on-migrate: true
+  data:
+    redis:
+      host: ${REDIS_HOST:redis}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD}
+      timeout: 2s
+  threads:
+    virtual:
+      enabled: true
+
+seata:
+  enabled: true
+  application-id: ${spring.application.name}
+  tx-service-group: ${SEATA_TX_GROUP:moto-erp-tx-group}
+  enable-auto-data-source-proxy: true
+  data-source-proxy-mode: AT
+  service:
+    vgroup-mapping:
+      moto-erp-tx-group: ${SEATA_CLUSTER:default}
+  registry:
+    type: nacos
+    nacos:
+      application: seata-server
+      server-addr: ${NACOS_SERVER_ADDR:nacos:8848}
+      namespace: erp-local
+      group: MOTO_ERP
+      username: ${NACOS_USERNAME:}
+      password: ${NACOS_PASSWORD:}
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db,redis
+        liveness:
+          include: livenessState
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+  tracing:
+    enabled: true
+    sampling:
+      probability: 1.0
+    propagation:
+      type: W3C
+
+logging:
+  level:
+    root: INFO
+    com.motoerp: INFO
+    com.alibaba.nacos: WARN
+    org.apache.rocketmq: WARN
+    org.apache.seata: INFO
+  pattern:
+    level: "%5p [${spring.application.name:},%X{traceId:-},%X{spanId:-}]"

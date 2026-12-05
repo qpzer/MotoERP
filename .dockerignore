@@ -1,0 +1,41 @@
+# VCS, IDE and docs
+.git
+.gitignore
+.idea
+.vscode
+.doc
+
+# Maven wrapper and metadata; the frontend image does not use them
+.mvn
+mvnw
+mvnw.cmd
+
+# Backend build output. Backend images use their own module directory as context,
+# while the frontend image uses the repository root, so it must not send these.
+**/target
+
+# Node dependencies and frontend build output
+**/node_modules
+**/dist
+
+# Local environment, keys and logs
+**/.env
+deploy/compose/.env
+deploy/security
+**/*.pem
+**/*.key
+**/*.p12
+**/*.jks
+**/*.keystore
+**/*.log
+
+# deploy/ is not needed by the frontend image except nginx/default.conf
+deploy/compose
+deploy/mysql
+deploy/nacos
+deploy/rocketmq
+deploy/seata
+deploy/sentinel
+
+# Host-side tooling
+scripts

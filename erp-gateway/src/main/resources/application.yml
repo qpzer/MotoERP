@@ -1,0 +1,153 @@
+server:
+  port: 8080
+  shutdown: graceful
+  error:
+    include-message: never
+
+spring:
+  application:
+    name: erp-gateway
+  main:
+    banner-mode: off
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  config:
+    import:
+      - nacos:moto-erp-common.yaml?group=MOTO_ERP&refreshEnabled=true
+      - nacos:${spring.application.name}.yaml?group=MOTO_ERP&refreshEnabled=true
+  nacos:
+    server-addr: ${NACOS_SERVER_ADDR:nacos:8848}
+    username: ${NACOS_USERNAME:}
+    password: ${NACOS_PASSWORD:}
+    config:
+      server-addr: ${SPRING_CLOUD_NACOS_CONFIG_SERVER_ADDR:${NACOS_SERVER_ADDR:nacos:8848}}
+      namespace: ${SPRING_CLOUD_NACOS_CONFIG_NAMESPACE:erp-local}
+      group: ${SPRING_CLOUD_NACOS_CONFIG_GROUP:MOTO_ERP}
+      username: ${SPRING_CLOUD_NACOS_CONFIG_USERNAME:${NACOS_USERNAME:}}
+      password: ${SPRING_CLOUD_NACOS_CONFIG_PASSWORD:${NACOS_PASSWORD:}}
+      refresh-enabled: true
+      import-check:
+        enabled: true
+  cloud:
+    nacos:
+      server-addr: ${NACOS_SERVER_ADDR:nacos:8848}
+      username: ${NACOS_USERNAME:}
+      password: ${NACOS_PASSWORD:}
+      discovery:
+        server-addr: ${SPRING_CLOUD_NACOS_DISCOVERY_SERVER_ADDR:${NACOS_SERVER_ADDR:nacos:8848}}
+        namespace: ${SPRING_CLOUD_NACOS_DISCOVERY_NAMESPACE:erp-local}
+        group: ${SPRING_CLOUD_NACOS_DISCOVERY_GROUP:MOTO_ERP}
+        username: ${SPRING_CLOUD_NACOS_DISCOVERY_USERNAME:${NACOS_USERNAME:}}
+        password: ${SPRING_CLOUD_NACOS_DISCOVERY_PASSWORD:${NACOS_PASSWORD:}}
+        fail-fast: true
+        register-enabled: true
+    loadbalancer:
+      nacos:
+        enabled: true
+    gateway:
+      server:
+        webflux:
+          discovery:
+            locator:
+              enabled: false
+          observability:
+            enabled: true
+          httpclient:
+            connect-timeout: 2000
+            response-timeout: 5s
+          default-filters:
+            - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials, RETAIN_FIRST
+          globalcors:
+            add-to-simple-url-handler-mapping: true
+            cors-configurations:
+              '[/**]':
+                allowed-origins: ${ERP_CORS_ALLOWED_ORIGINS:http://192.168.1.2:5173,http://10.13.13.5:5173}
+                allowed-methods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+                allowed-headers:
+                  - Authorization
+                  - Content-Type
+                  - Accept
+                  - X-Requested-With
+                  - Idempotency-Key
+                  - traceparent
+                exposed-headers: [traceparent]
+                allow-credentials: true
+                max-age: 3600
+          routes:
+            - id: erp-system
+              uri: lb://erp-system
+              predicates:
+                - Path=/api/system/**
+              filters:
+                - StripPrefix=2
+            - id: erp-crm-sales
+              uri: lb://erp-crm-sales
+              predicates:
+                - Path=/api/sales/**
+              filters:
+                - StripPrefix=2
+            - id: erp-purchase
+              uri: lb://erp-purchase
+              predicates:
+                - Path=/api/purchase/**
+              filters:
+                - StripPrefix=2
+            - id: erp-inventory-mes
+              uri: lb://erp-inventory-mes
+              predicates:
+                - Path=/api/inventory/**
+              filters:
+                - StripPrefix=2
+            - id: erp-accounting
+              uri: lb://erp-accounting
+              predicates:
+                - Path=/api/accounting/**
+              filters:
+                - StripPrefix=2
+    sentinel:
+      eager: true
+      transport:
+        dashboard: ${SENTINEL_DASHBOARD:sentinel:8858}
+        port: 8719
+  data:
+    redis:
+      host: ${REDIS_HOST:redis}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD}
+      timeout: 2s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,redis
+        liveness:
+          include: livenessState
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+  tracing:
+    enabled: true
+    sampling:
+      probability: 1.0
+    propagation:
+      type: W3C
+
+logging:
+  level:
+    root: INFO
+    com.motoerp: INFO
+    com.alibaba.nacos: WARN
+    org.apache.rocketmq: WARN
+  pattern:
+    level: "%5p [${spring.application.name:},%X{traceId:-},%X{spanId:-}]"

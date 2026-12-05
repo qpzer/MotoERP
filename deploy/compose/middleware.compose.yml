@@ -1,0 +1,221 @@
+x-rocketmq-service: &rocketmq-service
+  restart: unless-stopped
+  init: true
+  networks:
+    - moto-erp-net
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+  stop_grace_period: 30s
+
+services:
+  rocketmq-nameserver:
+    <<: *rocketmq-service
+    image: moto-erp/rocketmq:5.3.1
+    pull_policy: if_not_present
+    build:
+      context: ../rocketmq
+      dockerfile: Dockerfile
+    hostname: rocketmq-nameserver
+    command: ["nameserver"]
+    environment:
+      TZ: UTC
+      HEAP_OPTS: "-Xms96m -Xmx96m -Xmn48m -XX:MetaspaceSize=64m -XX:MaxMetaspaceSize=64m"
+      JAVA_OPT_EXT: "-XX:MaxDirectMemorySize=64m"
+    volumes:
+      - rocketmq-nameserver-logs:/home/rocketmq/logs
+      - ../rocketmq/conf/logback_namesrv.xml:/home/rocketmq/rocketmq-5.3.1/conf/rmq.namesrv.logback.xml:ro
+      - ../rocketmq/conf/rmq.logback.xml:/home/rocketmq/rocketmq-5.3.1/conf/rmq.logback.xml:ro
+    expose:
+      - "9876"
+    healthcheck:
+      # Query the NameServer configuration through the real admin RPC.
+      # getNamesrvConfig keeps NameServer health independent of broker
+      # registration; broker registration is covered by the broker check. The
+      # MQAdminStartup CLI exits 0 even when the RPC fails (the exception only
+      # goes to stderr), so the output must be checked as well. A fresh JVM
+      # takes roughly 8-18s here under the 0.3 CPU limit; keep intervals wide
+      # so health checks do not compete with the NameServer itself.
+      test:
+        - CMD-SHELL
+        - >-
+          java -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xshare:auto
+          -Drmq.logback.configurationFile=$${ROCKETMQ_HOME}/conf/rmq.logback.xml
+          -Xms32m -Xmx96m -XX:MaxMetaspaceSize=64m
+          -cp ".:$${ROCKETMQ_HOME}/conf:$${ROCKETMQ_HOME}/lib/*"
+          org.apache.rocketmq.tools.command.MQAdminStartup getNamesrvConfig -n 127.0.0.1:9876
+          2>&1 | grep -qE 'listenPort[[:space:]]*=[[:space:]]*9876'
+      interval: 60s
+      timeout: 45s
+      retries: 3
+      start_period: 90s
+      start_interval: 15s
+    cpus: 0.3
+    mem_limit: 256m
+    memswap_limit: 256m
+    mem_reservation: 128m
+    pids_limit: 256
+
+  rocketmq-broker:
+    <<: *rocketmq-service
+    image: moto-erp/rocketmq:5.3.1
+    pull_policy: if_not_present
+    build:
+      context: ../rocketmq
+      dockerfile: Dockerfile
+    hostname: rocketmq-broker
+    command: ["broker", "-c", "/home/rocketmq/conf/broker.conf"]
+    environment:
+      TZ: UTC
+      HEAP_OPTS: "-Xms256m -Xmx256m -Xmn128m -XX:MetaspaceSize=96m -XX:MaxMetaspaceSize=96m"
+      JAVA_OPT_EXT: "-XX:MaxDirectMemorySize=128m"
+    volumes:
+      - rocketmq-broker-store:/home/rocketmq/store
+      - rocketmq-broker-logs:/home/rocketmq/logs
+      - ../rocketmq/conf/broker.conf:/home/rocketmq/conf/broker.conf:ro
+      - ../rocketmq/conf/logback_broker.xml:/home/rocketmq/rocketmq-5.3.1/conf/rmq.broker.logback.xml:ro
+      - ../rocketmq/conf/rmq.logback.xml:/home/rocketmq/rocketmq-5.3.1/conf/rmq.logback.xml:ro
+    expose:
+      - "10909"
+      - "10911"
+      - "10912"
+    depends_on:
+      rocketmq-nameserver:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          java -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xshare:auto
+          -Drmq.logback.configurationFile=$${ROCKETMQ_HOME}/conf/rmq.logback.xml
+          -Xms32m -Xmx96m -XX:MaxMetaspaceSize=64m
+          -cp ".:$${ROCKETMQ_HOME}/conf:$${ROCKETMQ_HOME}/lib/*"
+          org.apache.rocketmq.tools.command.MQAdminStartup brokerStatus
+          -n rocketmq-nameserver:9876 -b rocketmq-broker:10911
+          >/tmp/broker-health.txt 2>&1 && grep -q brokerVersion /tmp/broker-health.txt
+      interval: 60s
+      timeout: 60s
+      retries: 3
+      start_period: 120s
+      start_interval: 15s
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    cpus: 1.0
+    mem_limit: 640m
+    memswap_limit: 640m
+    mem_reservation: 384m
+    pids_limit: 512
+
+  rocketmq-proxy:
+    <<: *rocketmq-service
+    image: moto-erp/rocketmq:5.3.1
+    pull_policy: if_not_present
+    build:
+      context: ../rocketmq
+      dockerfile: Dockerfile
+    hostname: rocketmq-proxy
+    command: ["./mqproxy", "-pc", "/home/rocketmq/conf/rmq-proxy.json"]
+    environment:
+      TZ: UTC
+      HEAP_OPTS: "-Xms128m -Xmx160m -XX:MetaspaceSize=80m -XX:MaxMetaspaceSize=80m"
+      JAVA_OPT_EXT: "-XX:MaxDirectMemorySize=64m"
+      NAMESRV_ADDR: rocketmq-nameserver:9876
+    volumes:
+      - rocketmq-proxy-logs:/home/rocketmq/logs
+      - ../rocketmq/conf/rmq-proxy.json:/home/rocketmq/conf/rmq-proxy.json:ro
+      - ../rocketmq/conf/logback_proxy.xml:/home/rocketmq/rocketmq-5.3.1/conf/rmq.proxy.logback.xml:ro
+      - ../rocketmq/conf/rmq.logback.xml:/home/rocketmq/rocketmq-5.3.1/conf/rmq.logback.xml:ro
+    expose:
+      - "8080"
+      - "8081"
+    depends_on:
+      rocketmq-broker:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - bash -c 'exec 3<>/dev/tcp/127.0.0.1/8081 && exec 4<>/dev/tcp/127.0.0.1/8080'
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    cpus: 0.5
+    mem_limit: 384m
+    memswap_limit: 384m
+    mem_reservation: 192m
+    pids_limit: 512
+
+  sentinel:
+    image: moto-erp/sentinel-dashboard:1.8.9
+    pull_policy: if_not_present
+    build:
+      context: ../sentinel
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    networks:
+      - moto-erp-net
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    stop_grace_period: 15s
+    environment:
+      TZ: UTC
+      # Both values are required. The entrypoint exits rather than falling
+      # back to the upstream sentinel/sentinel default, and it also rejects
+      # that default and .env.example placeholders as the password.
+      SENTINEL_DASHBOARD_USERNAME: ${SENTINEL_DASHBOARD_USERNAME:?SENTINEL_DASHBOARD_USERNAME must be set in deploy/compose/.env}
+      SENTINEL_DASHBOARD_PASSWORD: ${SENTINEL_DASHBOARD_PASSWORD:?SENTINEL_DASHBOARD_PASSWORD must be set in deploy/compose/.env}
+    ports:
+      - target: 8858
+        published: 8858
+        host_ip: 127.0.0.1
+        protocol: tcp
+    volumes:
+      - sentinel-logs:/opt/sentinel/logs
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          bash -c 'exec 3<>/dev/tcp/127.0.0.1/8858;
+          printf "GET /version HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n" >&3;
+          head -1 <&3' | grep -q ' 200 '
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    cpus: 0.5
+    mem_limit: 288m
+    memswap_limit: 288m
+    mem_reservation: 192m
+    pids_limit: 256
+
+networks:
+  moto-erp-net:
+    name: moto-erp-net
+
+volumes:
+  rocketmq-nameserver-logs:
+    name: moto-erp-rocketmq-nameserver-logs
+  rocketmq-broker-store:
+    name: moto-erp-rocketmq-broker-store
+  rocketmq-broker-logs:
+    name: moto-erp-rocketmq-broker-logs
+  rocketmq-proxy-logs:
+    name: moto-erp-rocketmq-proxy-logs
+  sentinel-logs:
+    name: moto-erp-sentinel-logs

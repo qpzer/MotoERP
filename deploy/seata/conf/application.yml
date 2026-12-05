@@ -1,0 +1,55 @@
+server:
+  port: 8091
+
+spring:
+  application:
+    name: seata-server
+  main:
+    web-application-type: none
+
+logging:
+  config: classpath:logback-spring.xml
+  file:
+    path: /seata-server/logs
+
+seata:
+  config:
+    type: file
+  registry:
+    type: nacos
+    nacos:
+      application: seata-server
+      server-addr: nacos:8848
+      namespace: erp-local
+      group: MOTO_ERP
+      cluster: default
+      username: ${NACOS_ADMIN_USERNAME}
+      password: ${NACOS_ADMIN_PASSWORD}
+  server:
+    service-port: 8091
+  service:
+    vgroup-mapping:
+      moto-erp-tx-group: default
+  store:
+    mode: db
+    db:
+      datasource: druid
+      db-type: mysql
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      url: jdbc:mysql://mysql:3306/erp_seata?useUnicode=true&characterEncoding=utf8&connectTimeout=3000&socketTimeout=10000&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&rewriteBatchedStatements=true
+      user: ${SEATA_DB_USER}
+      password: ${SEATA_DB_PASSWORD}
+      min-conn: 2
+      max-conn: 10
+      global-table: global_table
+      branch-table: branch_table
+      lock-table: lock_table
+      distributed-lock-table: distributed_lock
+      vgroup-table: vgroup_table
+      query-limit: 100
+      max-wait: 5000
+  security:
+    secretKey: ${SEATA_CONSOLE_SECRET}
+    tokenValidityInMilliseconds: 1800000
+    ignore:
+      urls: /,/**/*.css,/**/*.js,/**/*.html,/**/*.map,/**/*.svg,/**/*.png,/**/*.ico,/console-fe/public/**,/api/v1/auth/login

@@ -30,7 +30,7 @@
 | [x] | D0-07 | 评审意见闭环 | 所有意见已处理；五份相关文档状态已改为“已确认” |
 | [x] | D0-08 | Git 阶段 0 基线 | 已配置当前仓库 Git 作者、初始化 `main` 并设置 SSH `origin`；五份已确认文档以 `fa36de9` 提交并推送到空远端；未读取或提交私钥 |
 
-**阶段出口：** D0-06～D0-08 已完成，阶段 0 基线 `fa36de9` 已推送；本次提交只回写完成状态。P1 尚未开始，仍需用户确认后实施。
+**阶段出口：** D0-06～D0-08 已完成，阶段 0 基线 `fa36de9` 已推送；P1 已完成最终验收。
 
 ## 3. 阶段 1：兼容性与最小真实调用链
 
@@ -38,15 +38,15 @@
 
 | 状态 | ID | 依赖 | 任务与交付物 | 验收标准 |
 | --- | --- | --- | --- | --- |
-| [ ] | P1-01 | D0-08 | Maven Wrapper、根 POM、`erp-common` 和 6 个应用模块骨架、完整 `.gitignore` | 使用 JDK 25 完成全量构建；核心版本只在根 POM 管理；依赖树无未解释冲突 |
-| [ ] | P1-02 | P1-01 | VM 预检、Node.js/npm 运行复验，Compose 中的 **MySQL 9.7.4 LTS**、Redis、Nacos、Seata、RocketMQ、Sentinel，以及实际 Flyway/Connector/J 的最小兼容探测 | Node/npm 可直接运行且前端生产构建通过；固定 `mysql:9.7.4`/摘要并复用本机镜像，以新命名卷完成初始化、健康检查和重启持久化；Nacos 官方 Schema、配置读写及重启保留通过；Seata DB 存储可用；Flyway 最小空 Schema 迁移和代表性 JDBC CRUD 通过；双 VM 地址、NTP、磁盘和资源检查通过；其余基础设施健康且 RocketMQ 可真实收发 |
-| [ ] | P1-03 | P1-02 | Gateway、Nacos 注册/配置、OpenFeign 最小真实链路及双地址前端/Gateway 绑定 | 通过 Gateway 和服务名完成一次 Sales → Inventory 调用；动态配置刷新可观察；外部只开放批准的 5173/8080 |
-| [ ] | P1-04 | P1-03 | 两个独立 Schema 的 Seata AT 最小提交/回滚链路及 MySQL 9.7.4/JDBC 兼容验证 | MySQL 9.7.4 上真实 AT 提交成功；强制异常后两端业务效果均回滚；日志可见同一 XID；`undo_log` 位于正确 Schema；Seata Server 和业务服务实际 JDBC 驱动版本已记录 |
-| [ ] | P1-05 | P1-03 | RocketMQ Binder 最小生产/消费、重试、重复消息及 `traceparent` 显式传播链路 | 实际收到消息；异常可重试；同一 eventId 重复投递被消费记录阻止重复业务效果；消费端恢复原 traceId |
-| [ ] | P1-06 | P1-03 | Sentinel 客户端和 Dashboard 接入、Actuator 健康端点、Micrometer Tracing + OpenTelemetry 日志、SSH 控制台隧道 | Dashboard 可见真实请求；Gateway/Feign 的 W3C `traceparent` 传播及响应/日志 traceId 一致；控制台不能经两个外部地址直接访问；健康与日志满足部署设计 |
-| [ ] | P1-07 | P1-01～P1-06 | 锁定 Boot/Cloud 补丁、MySQL 镜像摘要、业务及中间件 JDBC 驱动、其余镜像版本、Node 版本和资源参数，移除临时探测接口 | 从干净构建及 MySQL 9.7.4 新命名卷重新验证；记录 OOM/Swap/磁盘基线；版本和限制回写架构/部署文档，无临时兼容性代码残留 |
+| [x] | P1-01 | D0-08 | Maven Wrapper、根 POM、`erp-common` 和 6 个应用模块骨架、完整 `.gitignore` | 使用 JDK 25 完成全量构建；核心版本只在根 POM 管理；依赖树无未解释冲突 |
+| [x] | P1-02 | P1-01 | VM 预检、Node.js/npm 运行复验，Compose 中的 **MySQL 9.7.4 LTS**、Redis、Nacos、Seata、RocketMQ、Sentinel，以及实际 Flyway/Connector/J 的最小兼容探测 | Node/npm 可直接运行且前端生产构建通过；固定 `mysql:9.7.4`/摘要并复用本机镜像，以新命名卷完成初始化、健康检查和重启持久化；Nacos 官方 Schema、配置读写及重启保留通过；Seata DB 存储可用；Flyway 最小空 Schema 迁移和代表性 JDBC CRUD 通过；双 VM 地址、NTP、磁盘和资源检查通过；其余基础设施健康且 RocketMQ 可真实收发 |
+| [x] | P1-03 | P1-02 | Gateway、Nacos 注册/配置、OpenFeign 最小真实链路及双地址前端/Gateway 绑定 | 通过 Gateway 和服务名完成一次 Sales → Inventory 调用；动态配置刷新可观察；外部只开放批准的 5173/8080 |
+| [x] | P1-04 | P1-03 | 两个独立 Schema 的 Seata AT 最小提交/回滚链路及 MySQL 9.7.4/JDBC 兼容验证 | MySQL 9.7.4 上真实 AT 提交成功；强制异常后两端业务效果均回滚；日志可见同一 XID；`undo_log` 位于正确 Schema；Seata Server 和业务服务实际 JDBC 驱动版本已记录 |
+| [x] | P1-05 | P1-03 | RocketMQ Binder 最小生产/消费、重试、重复消息及 `traceparent` 显式传播链路 | 实际收到消息；异常可重试；同一 eventId 重复投递被消费记录阻止重复业务效果；消费端恢复原 traceId |
+| [x] | P1-06 | P1-03 | Sentinel 客户端和 Dashboard 接入、Actuator 健康端点、Micrometer Tracing + OpenTelemetry 日志、SSH 控制台隧道 | Dashboard 可见真实请求；Gateway/Feign 的 W3C `traceparent` 传播及响应/日志 traceId 一致；控制台不能经两个外部地址直接访问；健康与日志满足部署设计 |
+| [x] | P1-07 | P1-01～P1-06 | 锁定 Boot/Cloud 补丁、MySQL 镜像摘要、业务及中间件 JDBC 驱动、其余镜像版本、Node 版本和资源参数，移除临时探测接口 | 从干净构建及 MySQL 9.7.4 新命名卷重新验证；记录 OOM/Swap/磁盘基线；版本和限制回写架构/部署文档，无临时兼容性代码残留 |
 
-**阶段出口：** P1-01～P1-07 全部通过，形成可重复启动的最小系统并提交推送阶段基线。若某核心组件与 JDK 25/Boot 4 或 MySQL 9.7.4 不兼容，先寻找官方兼容方案；仍无法解决时向用户说明证据和备选方案，不静默换版本。MySQL 9.7.4 最终无法通过完整验收时，另行与用户确认是否回退到 MySQL 8.4 LTS。
+**阶段出口：** P1-01～P1-07 已全部完成。最终代码从源码执行 `ERP_MAVEN_MODE=clean-verify ./scripts/start.sh`，在全新 `moto-erp-mysql-data` 卷（2026-12-05T14:04:03Z 创建）上完成 MySQL 9.7.4 初始化；16 个容器全部 healthy，`scripts/smoke.sh` 全部通过。最终资源：`MemAvailable` 约 2227 MiB、Swap 已用约 264.6 MiB、`oom_kill` 0、根盘剩余约 7.8 GiB；Nacos 10 张官方表、Seata 5 张官方表，业务 Schema 无 P1 表/P1 Flyway 记录（其余 Schema 仅有空的 `flyway_schema_history`），全部项目 Schema 无物理外键。最终 jar、应用源码和运行日志无 P1 类、`/internal/p1` 或 binding 残留，数据库无 `p1_` 表/P1 Flyway 历史；业务请求默认 403，健康端点返回 200。若某核心组件与 JDK 25/Boot 4 或 MySQL 9.7.4 不兼容，先寻找官方兼容方案；仍无法解决时向用户说明证据和备选方案，不静默换版本。
 
 ## 4. 阶段 2：认证权限、基础资料与前端框架
 

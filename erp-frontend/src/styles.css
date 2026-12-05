@@ -1,0 +1,213 @@
+:root {
+  font-family:
+    'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif;
+  color: #1f2d3d;
+  background: #f3f6fa;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+}
+
+#app {
+  min-height: 100vh;
+}
+
+code {
+  padding: 0.1rem 0.35rem;
+  border-radius: 4px;
+  background: #eef2f7;
+  color: #35506b;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 1rem 2rem;
+  background: #16283d;
+  color: #f5f9ff;
+}
+
+.brand-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.brand-name {
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.brand-caption {
+  color: #a9bed6;
+  font-size: 0.8rem;
+}
+
+.app-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.app-nav a {
+  padding: 0.45rem 0.8rem;
+  border-radius: 6px;
+  color: #cfddec;
+  text-decoration: none;
+  font-size: 0.9rem;
+}
+
+.app-nav a:hover {
+  background: #223a55;
+  color: #ffffff;
+}
+
+.app-nav a.router-link-active {
+  background: #2b8a70;
+  color: #ffffff;
+}
+
+.app-main {
+  flex: 1;
+  width: min(1180px, 100%);
+  margin: 0 auto;
+  padding: 2rem;
+}
+
+.app-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 1rem 2rem;
+  border-top: 1px solid #dde5ee;
+  color: #6b7c8e;
+  font-size: 0.8rem;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.page-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.page-heading h1 {
+  margin: 0 0 0.35rem;
+  font-size: 1.6rem;
+}
+
+.page-heading p {
+  margin: 0;
+  max-width: 62rem;
+  color: #5d6d7e;
+  line-height: 1.6;
+}
+
+.card-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.status-detail {
+  margin: 0 0 1rem;
+  color: #34495e;
+  line-height: 1.6;
+}
+
+.status-alert {
+  margin-top: 1rem;
+}
+
+.entry-grid,
+.demo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1rem;
+}
+
+.entry-grid p,
+.demo-card p {
+  margin: 0 0 0.75rem;
+  color: #4c5d6e;
+  line-height: 1.65;
+}
+
+.demo-boundary {
+  color: #7a5b1e !important;
+  font-size: 0.85rem;
+}
+
+.text-link {
+  color: #197a63;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.text-link:hover {
+  text-decoration: underline;
+}
+
+.roadmap-card {
+  max-width: 640px;
+}
+
+.roadmap-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.roadmap-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid #edf1f5;
+  color: #4c5d6e;
+}
+
+.roadmap-list li:last-child {
+  border-bottom: 0;
+}
+
+@media (max-width: 720px) {
+  .app-header,
+  .page-heading,
+  .app-footer {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .app-main {
+    padding: 1.25rem;
+  }
+}

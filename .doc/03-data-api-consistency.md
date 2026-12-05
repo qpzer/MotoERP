@@ -868,17 +868,17 @@ GET            /api/accounting/dashboard/summary
 1. 浏览器可以不带链路上下文。Gateway 收到没有有效 `traceparent` 的外部请求时创建根上下文和新 `traceId`；收到合法上下文时沿用其 `traceId`，并为当前操作创建新的 `spanId`。无效上下文不得原样继续传播。
 2. Gateway → 业务服务 → OpenFeign 的同步调用统一传递当前 `traceparent`，整条同步链保持同一 `traceId`。各服务不能自行更换 `traceId`，也不能把它当作认证或授权依据。
 3. 没有上游上下文的独立定时任务创建新的根上下文。MQ 消费则必须从消息恢复上下文，不能把格式错误的消息静默包装成一条新链路后继续执行。
-4. 创建 Outbox 时，将当前 `traceId` 写入信封和 `outbox_event.trace_id`，同时将当前 `traceparent` 持久化到 `outbox_event.traceparent`。发送时把该 `traceparent` 放入 RocketMQ 消息头，并要求其中的 `traceId` 与信封一致。
+4. 创建 Outbox 时，将当前 `traceId` 写入信封和 `outbox_event.trace_id`，同时把创建时的 `traceparent` 持久化到 `outbox_event.traceparent`。`eventId`、完整信封、`traceId` 与该持久化 `traceparent` 在创建后不可变；发送时应显式携带链路上下文，并要求消息头中的 `traceId` 与信封一致。
 5. 消费者根据消息头恢复上下文，为本次消费创建新的 `spanId`，并在日志 MDC 中记录同一 `traceId`、当前 `eventId`、服务名和必要业务单号。RocketMQ Binder 的自动传播不能作为默认假设，公共消息组件必须显式实现并在 P1 验证。
 6. 消费者处理命令后创建完成/失败结果事件时，结果事件使用**新的 `eventId`**，沿用当前消费的 **`traceId`**，并保存当前消费操作的新 `traceparent`。因此一条业务链路可以包含多个事件和多个消费操作。
-7. 中继重投保持原 `traceId` 和原 `traceparent`，只改变投递状态字段；首版日志至少输出 `traceId`，不要求展示完整 Span 拓扑。
+7. 重投稳定的是 Outbox 中持久化的 `eventId`、完整信封、`traceId` 和创建时的 `traceparent` 列，以及消费者的 Inbox 幂等结果；这些值不会因重投改变。但 SCA RocketMQ Binder 每次实际发送会为发送操作生成新的 `spanId`，因此落到 Broker 消息头上的 `traceparent` 的 `spanId` 可以不同。验收应断言 `eventId`、信封内容/哈希和 `traceId` 不变，不能把 wire `traceparent` 逐字节不变当作条件；消费端始终恢复同一 `traceId`，并为本次消费生成新的 `spanId`。首版日志至少输出 `traceId`，不要求展示完整 Span 拓扑。
 
 #### 两类标识与重试的关系
 
 | 场景 | `eventId` | `traceId` / `traceparent` | 业务效果 |
 | --- | --- | --- | --- |
 | 首次创建命令事件 | 新生成 | 使用当前链路；无上游则新建根链路 | 业务指令与 Outbox 同事务提交 |
-| Outbox/MQ 发送重试、Broker 重投、DLQ 原消息重驱 | 不变 | 不变 | 依靠 Inbox 和业务唯一约束防止重复效果 |
+| Outbox/MQ 发送重试、Broker 重投、DLQ 原消息重驱 | 不变 | `traceId` 与 Outbox 持久化 `traceparent` 不变；Binder 重新发送时 wire `spanId` 可变，Broker 原消息重投复用原消息头 | 依靠 Inbox 和业务唯一约束防止重复效果 |
 | 命令处理后的完成/失败结果事件 | 新生成 | `traceId` 沿用；`traceparent` 使用当前消费操作 | 与消费 Inbox、业务变更同事务提交 |
 | 同一 HTTP 幂等请求重复到达 | 不新建事件，仍返回原指令 | 原 Outbox 的链路不变；响应使用本次 HTTP 请求的链路 | 不重复创建指令或 Outbox |
 | 明确发起另一张发货/收货指令 | 新生成 | 通常来自新的 HTTP 业务链路 | 作为新业务操作处理 |
@@ -954,15 +954,15 @@ GET            /api/accounting/dashboard/summary
 - `created_at`、`published_at`、`last_error`。
 - `event_id` 建唯一索引，`trace_id` 建普通索引用于链路查询；`traceparent` 不建唯一约束，因为同一链路包含多个操作。
 
-`status` 只有 `NEW` 和 `PUBLISHED`。业务数据与 Outbox 必须在同一本地事务内写入。`event_id`、信封 `payload`、`trace_id`、`traceparent`、事件类型和版本在创建后不可变；重试只能修改 `status`、`retry_count`、`next_retry_at`、`published_at` 和 `last_error` 等投递状态。
+`status` 只有 `NEW` 和 `PUBLISHED`。业务数据与 Outbox 必须在同一本地事务内写入。`event_id`、信封 `payload`、`trace_id`、`traceparent`、事件类型和版本在创建后不可变；重试只能修改 `status`、`retry_count`、`next_retry_at`、`published_at` 和 `last_error` 等投递状态。这里的不可变指 Outbox 持久化列，不代表 Binder 写到 wire 上的 `traceparent` 逐字节不变。
 
 中继默认每 2 秒读取一批到期 `NEW` 记录，批次和间隔可配置：
 
-1. 从原行取得完整信封及 `traceparent`，原样构造 RocketMQ 消息体和消息头，不调用 UUID 生成器，也不开启新事件。
+1. 从原行取得完整信封及持久化 `traceparent`，使用原 `eventId` 和同一信封构造 RocketMQ 消息体，并在发送时显式传递同一 `traceId` 的链路上下文，不调用 UUID 生成器，也不开启新事件。
 2. 同步发送 RocketMQ，并确认 Broker 返回成功。
 3. 成功后更新为 `PUBLISHED`。
 4. 失败时增加 `retry_count`，按有上限的退避时间更新 `next_retry_at`，继续保留 `NEW`。
-5. 若发送成功但更新状态前宕机，重启后会以**相同 `event_id`、相同信封和相同链路上下文**再次发送；这是允许的重复，消费者必须幂等。
+5. 若发送成功但更新状态前宕机，重启后会以**相同 `event_id`、相同信封和相同 `traceId`**再次发送；SCA RocketMQ Binder 会为本次发送生成新的 `spanId`，wire `traceparent` 的 `spanId` 允许不同。这是允许的重复，消费者必须幂等。
 6. 首版每个生产者单实例运行，不实现多实例 Outbox 抢锁；未来扩容需增加行锁/任务分片，但仍不得通过重新生成事件身份来解决并发投递。
 
 HTTP 请求幂等与事件重投是两层机制：同一 `Idempotency-Key` 的成功重试返回首次保存的指令，不再次插入 Outbox；Outbox 已提交后的任何 MQ 重试则保留首次事件身份。两层都不能用 `traceId` 代替。
@@ -1060,6 +1060,6 @@ HTTP 请求幂等与事件重投是两层机制：同一 `Idempotency-Key` 的�
 6. 并发核销两张收款请求时，累计金额不能超过原始金额。
 7. 生产取消、领料和完工后的在手量、预占量、预占状态和流水满足第 4 节表格。
 8. 通过 `information_schema.TABLE_CONSTRAINTS` 验证五个业务 Schema 的自建表没有 `FOREIGN KEY` 约束，且逻辑外键索引齐备；通过 API 写入不存在、类型不匹配或归属错误的目标时整体失败并回滚；演示数据的只读核对 SQL 无孤儿引用或归属异常。
-9. 分别模拟 Outbox 发送失败、Broker 成功但状态更新失败、消费异常及 DLQ 原消息重驱，断言 `eventId`、完整信封、`traceId` 和 `traceparent` 均不变；命令产生的完成/失败结果则使用新 `eventId` 和相同 `traceId`。
+9. 分别模拟 Outbox 发送失败、Broker 成功但状态更新失败、消费异常及 DLQ 原消息重驱，断言 `eventId`、完整信封、`traceId` 和 Outbox 持久化 `traceparent` 列均不变；Binder 实际发送时 wire `traceparent` 的 `spanId` 允许变化，消费端必须恢复同一 `traceId`。命令产生的完成/失败结果则使用新 `eventId` 和相同 `traceId`。
 10. 通过 Gateway → Sales → Inventory 的真实 Feign 调用验证合法 `traceparent` 的 `traceId` 全程一致、各操作 `spanId` 有效；无上游上下文时创建根链路，响应和日志的 `traceId` 一致。MQ 消息必须显式恢复链路上下文，非法上下文不得产生业务效果。
 11. 同一消费者收到相同 `eventId` 和相同 `payload_hash` 时跳过业务效果并正常确认；收到相同 `eventId` 但不同 `payload_hash` 时返回/记录 `EVENT_ID_PAYLOAD_CONFLICT`，不得覆盖原记录或产生业务效果。

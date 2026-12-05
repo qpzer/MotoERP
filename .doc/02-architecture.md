@@ -148,6 +148,8 @@ motoErp/
 │   ├── nacos/
 │   ├── seata/
 │   ├── rocketmq/
+│   ├── sentinel/
+│   ├── nginx/
 │   └── security/
 └── scripts/
 ```
@@ -165,33 +167,33 @@ motoErp/
 
 | 类别 | 首版基线 |
 | --- | --- |
-| Java | JDK 25 |
-| 核心框架 | Spring Boot 4.0.x、Spring Cloud 2025.1.x |
+| Java | 构建 JDK 25.0.5（Temurin 25.0.5+8）；运行镜像 Temurin 25.0.5.1+2 |
+| 核心框架 | Spring Boot 4.0.10、Spring Cloud 2025.1.5 |
 | SCA BOM | Spring Cloud Alibaba 2025.1.0.0 |
-| 注册与配置 | Nacos 3.1.1，使用 `spring.config.import` |
+| 注册与配置 | Nacos Server 3.1.1，客户端 nacos-client 3.1.1，使用 `spring.config.import` |
 | 服务调用 | Spring Cloud OpenFeign + LoadBalancer |
 | 网关 | Spring Cloud Gateway，WebFlux 技术栈 |
 | 业务 Web | Spring MVC；不与网关的响应式栈混用 |
-| 分布式事务 | Apache Seata 2.5.0，AT + 独立 TC |
-| 消息 | RocketMQ 5.3.1 + SCA Spring Cloud Stream RocketMQ |
-| 容错 | Sentinel 1.8.9 |
-| 数据库 | **MySQL 9.7.4 LTS**，Compose 固定 `mysql:9.7.4`，使用本项目独立命名卷 |
-| JDBC | MySQL Connector/J，由根 POM 统一管理；P1 锁定经 MySQL 9.7.4 实测的版本 |
-| 数据访问 | MyBatis-Plus 的 Spring Boot 4 适配 Starter |
-| 数据库迁移 | Flyway + MySQL 9.7.4；基础设施使用对应版本的官方初始化 SQL，P1 验证空库迁移 |
-| 安全 | Spring Security、RS256 JWT、Redis 注销记录 |
-| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router |
-| 构建与运行 | Maven Wrapper、Node/npm、Docker Compose |
+| 分布式事务 | Apache Seata 2.5.0，AT + 独立 TC；Seata Server JDBC 为 mysql-connector-j 9.7.0 |
+| 消息 | RocketMQ 5.3.1 + SCA Spring Cloud Stream RocketMQ 2025.1.0.0 |
+| 容错 | Sentinel 1.8.9；Dashboard 运行于独立 Temurin 8 容器 |
+| 数据库 | **MySQL 9.7.4 LTS**，`mysql:9.7.4`，RepoDigest `mysql@sha256:1f2ca53a9e94ff9f1f313099fa7dc7fb2f72e180ca5b2ef83574031e451bbbf1`，使用本项目独立命名卷 |
+| JDBC | 业务服务 MySQL Connector/J 26.10.0；Seata Server 内置 Connector/J 9.7.0；Nacos 镜像内置 8.2.0 |
+| 数据访问 | MyBatis-Plus 3.5.17（`mybatis-plus-spring-boot4-starter`） |
+| 数据库迁移 | Flyway 11.14.1（`flyway-core`/`flyway-mysql`）+ MySQL 9.7.4 |
+| 安全 | Spring Security、RS256 JWT、Redis 8.2.2 注销记录 |
+| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router；Node 26.13.0、npm 11.20.0；Nginx 1.28.0 |
+| 构建与运行 | Maven Wrapper 3.3.4 脚本驱动 Maven 3.9.11（宿主 Maven 3.10.0）、Docker Compose v2.40.3 |
 
 ### 版本锁定规则
 
 1. 只由根 POM 导入 Spring Boot、Spring Cloud 和 SCA BOM，子模块不得各自覆盖核心版本。
-2. 阶段 1 以官方兼容矩阵为起点，检查实际依赖树，再锁定 Spring Boot/Cloud 的具体补丁版本。
-3. 必须验证 Gateway、MyBatis-Plus、Seata、RocketMQ Binder 和文档生成组件在 JDK 25/Boot 4 下的真实运行，不能只依据“依赖能下载”。
+2. 阶段 1 以官方兼容矩阵为起点，检查实际依赖树，再锁定 Spring Boot/Cloud 的具体补丁版本；本次已锁定 Spring Boot 4.0.10、Spring Cloud 2025.1.5、SCA 2025.1.0.0。
+3. 必须验证 Gateway、MyBatis-Plus、Seata、RocketMQ Binder 和前端构建在 JDK 25/Boot 4 下的真实运行，不能只依据“依赖能下载”。
 4. Nacos、Seata、RocketMQ 服务端版本与 SCA 客户端基线保持一致；如需偏离，必须记录原因和验证结果。
-5. MySQL 基线固定为 9.7.4 LTS，不使用漂浮标签。P1 必须验证 Nacos、Seata DB 存储、AT 提交/回滚、Flyway 和真实业务 SQL；镜像能启动不能代替这些验收。
+5. MySQL 基线固定为 9.7.4 LTS，不使用漂浮标签。P1 已实测 Nacos、Seata DB 存储、AT 提交/回滚、Flyway 和代表性业务 SQL；Flyway 11.14.1 启动日志仍警告 MySQL 9.7 高于其 verified 版本（官方文档当前最高 verified 为 9.4，运行时日志更保守为 8.1），不能表述为官方认证支持。
 6. 业务服务和中间件的 JDBC 驱动分别检查、统一记录实际版本；需要采用官方驱动补充方案时，不得夹带无关依赖变更。
-7. 阶段 1 结束将最终版本、镜像标签、摘要、JDBC 驱动和必要限制回写本文档及 `04-deployment-and-security.md`。
+7. 阶段 1 结束将最终版本、镜像标签、摘要、JDBC 驱动和必要限制回写本文档及 `04-deployment-and-security.md`。本次已回写最终实测值；P1-07 已使用全新 `moto-erp-mysql-data` 卷（2026-12-05T14:04:03Z 创建）和 `ERP_MAVEN_MODE=clean-verify` 从源码干净构建完成复验，版本与摘要未发生变化。
 
 ## 7. 通信与配置规范
 
@@ -208,7 +210,7 @@ motoErp/
 - 采用“本地事务 + Outbox → 中继投递 → 消费者本地事务 + Inbox”的模式。
 - RocketMQ 只负责传输，不代替业务幂等、状态校验和对账。
 - 中继使用同步发送结果确认 Broker 是否接收；发送成功但本地标记失败时允许重复投递。
-- Outbox 同时持久化稳定的 `event_id`、`trace_id` 和创建时的 `traceparent`；重投复用原值，结果事件使用新 `eventId` 并沿用消费链路的 `traceId`。
+- Outbox 同时持久化稳定的 `event_id`、`trace_id` 和创建时的 `traceparent`；重投复用同一事件身份、完整信封和 `traceId`，但 SCA RocketMQ Binder 每次实际发送会生成新的 `spanId`，wire `traceparent` 的 `spanId` 可以变化，不能把逐字节不变当作验收条件。消费端始终恢复同一 `traceId`，结果事件使用新 `eventId` 并沿用该 `traceId`。
 - P1 验证 RocketMQ 的 `traceparent` 显式传递与消费端上下文恢复，不能假设 Binder 自动完成；具体规则见 `03-data-api-consistency.md` 第 6～7 节。
 - 业务校验失败产生失败结果事件；系统异常抛出并交由 MQ 重试，不能把系统异常吞掉后标记成功。
 
@@ -284,3 +286,5 @@ Outbox 解决业务提交与消息发送之间的原子性，Inbox 和业务唯�
 5. RocketMQ 完成真实生产、消费、重试及重复投递验证。
 6. Sentinel 与网关/业务应用建立真实连接。
 7. 临时兼容性探测代码已移除，最终版本和限制已回写文档。
+
+截至最终验收，第 1～7 项均已完成。第 1～5 项已在 P1 全链验收中实际跑通：全量构建、Gateway → Nacos → Sales → Inventory Feign 调用、Nacos 配置刷新、Seata AT 提交/强制回滚、RocketMQ 生产/消费/重试/重复/冲突；最终清理只移除了临时探测接口，未改变版本和链路配置。第 6 项 Sentinel 1.8.9 使用本地非默认密码登录成功，6 个业务应用全部可见；SSH 隧道已真实验证，临时密钥已清理。第 7 项临时探测源码和 `scripts/p1-verify.sh` 已移除；应用 jar/源码无 P1 类或 `/internal/p1`，运行日志无 P1 调用或 binding 残留，数据库无 `p1_` 表/P1 Flyway 历史（`scripts/smoke.sh` 仅保留断言这些条件的校验 SQL）；业务请求默认 403，健康端点保持 200，日志无默认生成密码。最终代码已在全新 `moto-erp-mysql-data` 卷上以 `ERP_MAVEN_MODE=clean-verify` 构建，`scripts/smoke.sh` 全部通过，本节出口完成。

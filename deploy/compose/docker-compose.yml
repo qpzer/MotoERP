@@ -1,0 +1,10 @@
+name: moto-erp
+
+include:
+  - path: mysql-nacos-seata.compose.yml
+  - path: middleware.compose.yml
+  - path: application.compose.yml
+
+networks:
+  moto-erp-net:
+    name: moto-erp-net

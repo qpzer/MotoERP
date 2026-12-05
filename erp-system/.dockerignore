@@ -1,0 +1,19 @@
+# The build context is this module. Only the packaged executable jar is needed by COPY.
+.git
+.gitignore
+.idea
+.vscode
+src
+target/*
+!target/*.jar
+*.log
+logs
+.env
+.env.*
+application-local.*
+bootstrap-local.*
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore

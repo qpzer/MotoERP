@@ -1,0 +1,13 @@
+{
+  "proxyMode": "cluster",
+  "namesrvAddr": "rocketmq-nameserver:9876",
+  "rocketMQClusterName": "MotoErpCluster",
+  "proxyName": "rocketmq-proxy",
+  "localServeAddr": "rocketmq-proxy",
+  "grpcServerPort": 8081,
+  "remotingListenPort": 8080,
+  "enableGrpcEpoll": false,
+  "grpcThreadPoolNums": 8,
+  "grpcThreadPoolQueueCapacity": 10000,
+  "rocketmqMQClientNum": 2
+}

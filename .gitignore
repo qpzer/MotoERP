@@ -1,0 +1,84 @@
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+secrets/
+deploy/security/keys/
+deploy/security/*.pem
+deploy/security/*.key
+
+# Java / Maven
+target/
+**/target/
+*.class
+*.jar
+*.war
+*.ear
+*.original
+.mvn/wrapper/maven-wrapper.jar
+dependency-reduced-pom.xml
+.m2/
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.properties.bak
+
+# Vendor jars that must stay tracked (pinned Seata JDBC driver and Sentinel
+# Dashboard build input), each covered by a checked-in .sha256 file.
+!deploy/seata/lib/*.jar
+!deploy/sentinel/*.jar
+
+# Build, test and coverage output
+build/
+out/
+bin/
+*.log
+logs/
+**/logs/
+*.hprof
+hs_err_pid*
+replay_pid*
+*.exec
+jacoco.exec
+coverage/
+site/
+
+# IDE and editor
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.project
+.classpath
+.factorypath
+*.swp
+*.swo
+*~
+
+# Node / frontend
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.vite/
+**/.vite/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.npm/
+.pnpm-store/
+
+# OS and local runtime data
+.DS_Store
+Thumbs.db
+*.pid
+*.seed
+*.tmp
+tmp/
