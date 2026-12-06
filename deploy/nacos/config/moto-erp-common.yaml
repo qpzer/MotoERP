@@ -1,5 +1,8 @@
 erp:
   environment: local
+  security:
+    jwt:
+      public-key: ${ERP_JWT_PUBLIC_KEY:file:/run/secrets/erp-jwt-public.pem}
 management:
   endpoints:
     web:

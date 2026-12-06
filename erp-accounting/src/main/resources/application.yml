@@ -77,6 +77,10 @@ spring:
     virtual:
       enabled: true
 
+erp:
+  idempotency:
+    enabled: true
+
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true

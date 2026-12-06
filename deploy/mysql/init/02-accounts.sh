@@ -20,7 +20,8 @@ create_account() {
         --default-character-set=utf8mb4 <<SQL
 CREATE USER IF NOT EXISTS '${user}'@'%' IDENTIFIED BY '${escaped}';
 ALTER USER '${user}'@'%' IDENTIFIED BY '${escaped}';
-GRANT ALL PRIVILEGES ON \`${schema}\`.* TO '${user}'@'%';
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${user}'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP ON \`${schema}\`.* TO '${user}'@'%';
 SQL
 }
 

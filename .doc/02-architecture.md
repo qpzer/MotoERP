@@ -179,10 +179,10 @@ motoErp/
 | 容错 | Sentinel 1.8.9；Dashboard 运行于独立 Temurin 8 容器 |
 | 数据库 | **MySQL 9.7.4 LTS**，`mysql:9.7.4`，RepoDigest `mysql@sha256:1f2ca53a9e94ff9f1f313099fa7dc7fb2f72e180ca5b2ef83574031e451bbbf1`，使用本项目独立命名卷 |
 | JDBC | 业务服务 MySQL Connector/J 26.10.0；Seata Server 内置 Connector/J 9.7.0；Nacos 镜像内置 8.2.0 |
-| 数据访问 | MyBatis-Plus 3.5.17（`mybatis-plus-spring-boot4-starter`） |
+| 数据访问 | MyBatis-Plus 3.5.17（`mybatis-plus-spring-boot4-starter` + 同版本 `mybatis-plus-jsqlparser`，用于分页和乐观锁） |
 | 数据库迁移 | Flyway 11.14.1（`flyway-core`/`flyway-mysql`）+ MySQL 9.7.4 |
 | 安全 | Spring Security、RS256 JWT、Redis 8.2.2 注销记录 |
-| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router；Node 26.13.0、npm 11.20.0；Nginx 1.28.0 |
+| 前端 | Vue 3.5.47、TypeScript 5.9.3、Vite 7.3.8、Element Plus 2.14.9、Pinia 3.0.4、Vue Router 4.6.5、Axios 1.22.0；Node 26.13.0、npm 11.20.0；Nginx 1.28.0 |
 | 构建与运行 | Maven Wrapper 3.3.4 脚本驱动 Maven 3.9.11（宿主 Maven 3.10.0）、Docker Compose v2.40.3 |
 
 ### 版本锁定规则
@@ -288,3 +288,14 @@ Outbox 解决业务提交与消息发送之间的原子性，Inbox 和业务唯�
 7. 临时兼容性探测代码已移除，最终版本和限制已回写文档。
 
 截至最终验收，第 1～7 项均已完成。第 1～5 项已在 P1 全链验收中实际跑通：全量构建、Gateway → Nacos → Sales → Inventory Feign 调用、Nacos 配置刷新、Seata AT 提交/强制回滚、RocketMQ 生产/消费/重试/重复/冲突；最终清理只移除了临时探测接口，未改变版本和链路配置。第 6 项 Sentinel 1.8.9 使用本地非默认密码登录成功，6 个业务应用全部可见；SSH 隧道已真实验证，临时密钥已清理。第 7 项临时探测源码和 `scripts/p1-verify.sh` 已移除；应用 jar/源码无 P1 类或 `/internal/p1`，运行日志无 P1 调用或 binding 残留，数据库无 `p1_` 表/P1 Flyway 历史（`scripts/smoke.sh` 仅保留断言这些条件的校验 SQL）；业务请求默认 403，健康端点保持 200，日志无默认生成密码。最终代码已在全新 `moto-erp-mysql-data` 卷上以 `ERP_MAVEN_MODE=clean-verify` 构建，`scripts/smoke.sh` 全部通过，本节出口完成。
+
+## 13. 阶段 2 实现约束
+
+- 业务表由各服务 Flyway 独立迁移：System `V1`、Sales `V3`、Purchase `V2`、Inventory/MES `V4`、Accounting `V2`。早期 `undo_log`、Inbox migration 保持原样；初始完整业务表之后追加 `(operation, resource_id)` 索引，不修改已执行 SQL。迁移覆盖已确认 ER 图的全部首版表，不等于提前开放后续业务接口。
+- 数据库账号只有本 Schema 的 `SELECT/INSERT/UPDATE/DELETE/CREATE/ALTER/INDEX/DROP`，没有跨 Schema、表级扩展授权或 `GRANT OPTION`。同一账号承担该服务迁移和运行期 DML；`DROP` 仅用于本服务未来版本化迁移，不授权清理其他 Schema。
+- Gateway 对 `/api/auth/**` 使用 `StripPrefix=1`，其余已确认业务 API 使用 `StripPrefix=2`，因此 `/api/crm/**` 与 `/api/mes/**` 也分别进入 CRM/Sales 和 Inventory/MES 服务。业务服务在 JWT 验证后使用 `@PreAuthorize` 独立鉴权，前端菜单不能替代服务端权限。
+- System 独占 RSA 私钥并签发 RS256 JWT，其他应用只读挂载公钥。System 以宿主私钥所有者的 UID/GID 运行，保持私钥权限 `600`，应用用户目录为 `/tmp`；Gateway 额外检查 Redis 注销 `jti`，失败时关闭受保护请求。
+- `erp-common` 只提供统一响应、错误处理、JWT 技术配置、链路信息和通用幂等技术组件。幂等记录归各业务 Schema 所有，不包含跨服务业务实体或共享 Mapper。
+- P2 主数据包括客户、供应商、产品、仓库和单层 BOM。销售/采购订单、库存预占、生产订单、财务及事件消费者仍属于后续阶段，完整建表不能表述为这些功能已实现。
+- Vue 使用真实后端菜单和权限集合渲染导航，静态路由表仅作页面映射并由路由守卫检查权限。Axios 使用同源 `/api` 和当前标签 `sessionStorage`，浏览器不保存服务地址或中间件凭据。
+- Gateway 连接超时保持 2 秒，下游响应超时调整为 15 秒，覆盖 JVM 冷启动后的首次 MyBatis/Security 初始化；写接口仍不自动重试，超时不等于业务未执行，客户端必须携带幂等键并查询实际结果。

@@ -11,6 +11,8 @@ x-java-base: &java-base
   security_opt:
     - no-new-privileges:true
   stop_grace_period: 30s
+  volumes:
+    - ../security/keys/erp-jwt-public.pem:/run/secrets/erp-jwt-public.pem:ro
 
 x-common-env: &common-env
   TZ: ${TZ:-Etc/UTC}
@@ -81,12 +83,18 @@ services:
 
   erp-system:
     <<: *java-base
+    user: "${ERP_SYSTEM_UID:-1000}:${ERP_SYSTEM_GID:-1000}"
     image: moto-erp/erp-system:local
     build:
       context: ../../erp-system
       dockerfile: Dockerfile
     environment:
       <<: *common-env
+      JAVA_TOOL_OPTIONS: -Duser.home=/tmp
+      # 96m metaspace inherited from the shared defaults is too small once
+      # DispatcherServlet/Method Security classes load; the container restarts
+      # with OutOfMemoryError: Metaspace. Keep the same heap/direct limits.
+      JAVA_OPTS: ${ERP_SYSTEM_JAVA_OPTS:--Xms64m -Xmx128m -XX:MaxMetaspaceSize=128m -XX:MaxDirectMemorySize=16m -XX:ReservedCodeCacheSize=32m -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8 -Duser.timezone=UTC}
       SPRING_APPLICATION_NAME: erp-system
       SERVER_PORT: "8081"
       MYSQL_HOST: ${MYSQL_HOST:-mysql}
@@ -94,6 +102,16 @@ services:
       ERP_SYSTEM_DB_SCHEMA: ${ERP_SYSTEM_DB_SCHEMA:-erp_system}
       ERP_SYSTEM_DB_USERNAME: ${ERP_SYSTEM_DB_USERNAME:-erp_system}
       ERP_SYSTEM_DB_PASSWORD: ${MYSQL_SYSTEM_PASSWORD:?MYSQL_SYSTEM_PASSWORD is required}
+      ERP_DEMO_ADMIN_PASSWORD: ${ERP_DEMO_ADMIN_PASSWORD:?ERP_DEMO_ADMIN_PASSWORD is required}
+      ERP_DEMO_SALES_PASSWORD: ${ERP_DEMO_SALES_PASSWORD:?ERP_DEMO_SALES_PASSWORD is required}
+      ERP_DEMO_PURCHASE_PASSWORD: ${ERP_DEMO_PURCHASE_PASSWORD:?ERP_DEMO_PURCHASE_PASSWORD is required}
+      ERP_DEMO_WAREHOUSE_PASSWORD: ${ERP_DEMO_WAREHOUSE_PASSWORD:?ERP_DEMO_WAREHOUSE_PASSWORD is required}
+      ERP_DEMO_PRODUCTION_PASSWORD: ${ERP_DEMO_PRODUCTION_PASSWORD:?ERP_DEMO_PRODUCTION_PASSWORD is required}
+      ERP_DEMO_FINANCE_PASSWORD: ${ERP_DEMO_FINANCE_PASSWORD:?ERP_DEMO_FINANCE_PASSWORD is required}
+      ERP_JWT_TTL_MINUTES: ${ERP_JWT_TTL_MINUTES:-120}
+    volumes:
+      - ../security/keys/erp-jwt-public.pem:/run/secrets/erp-jwt-public.pem:ro
+      - ../security/keys/erp-jwt-private.pem:/run/secrets/erp-jwt-private.pem:ro
     depends_on:
       mysql:
         condition: service_healthy

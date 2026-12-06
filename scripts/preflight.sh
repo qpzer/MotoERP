@@ -127,6 +127,24 @@ require_file "$ROOT_DIR/deploy/sentinel/sentinel-dashboard-1.8.9.jar"
 require_file "$ROOT_DIR/deploy/sentinel/sentinel-dashboard-1.8.9.jar.sha256"
 require_file "$ROOT_DIR/deploy/sentinel/Dockerfile"
 require_file "$ROOT_DIR/deploy/sentinel/docker-entrypoint.sh"
+require_file "$ROOT_DIR/deploy/security/keys/erp-jwt-private.pem"
+require_file "$ROOT_DIR/deploy/security/keys/erp-jwt-public.pem"
+command -v openssl >/dev/null || fail "openssl is required to verify the JWT RSA key pair"
+if [ -f "$ROOT_DIR/deploy/security/keys/erp-jwt-private.pem" ] && [ -f "$ROOT_DIR/deploy/security/keys/erp-jwt-public.pem" ]; then
+    private_mode="$(stat -c '%a' "$ROOT_DIR/deploy/security/keys/erp-jwt-private.pem")"
+    [ "$private_mode" = "600" ] && ok "JWT private key permissions are 600" \
+        || fail "JWT private key permissions must be 600, found $private_mode"
+    openssl pkey -pubin -in "$ROOT_DIR/deploy/security/keys/erp-jwt-public.pem" -noout 2>/dev/null \
+        || fail "JWT public key is invalid"
+    openssl pkey -in "$ROOT_DIR/deploy/security/keys/erp-jwt-private.pem" -noout -check 2>/dev/null \
+        || fail "JWT private key is invalid"
+    if cmp -s <(openssl pkey -in "$ROOT_DIR/deploy/security/keys/erp-jwt-private.pem" -pubout 2>/dev/null) \
+        "$ROOT_DIR/deploy/security/keys/erp-jwt-public.pem"; then
+        ok "JWT RSA key pair is valid and matching"
+    else
+        fail "JWT private/public key files do not match"
+    fi
+fi
 
 command -v sha256sum >/dev/null || fail "sha256sum is required to verify vendor jars"
 verify_sha256 "$ROOT_DIR/deploy/seata/lib/mysql-connector-j-9.7.0.jar"

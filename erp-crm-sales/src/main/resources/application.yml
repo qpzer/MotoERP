@@ -107,6 +107,10 @@ seata:
       username: ${NACOS_USERNAME:}
       password: ${NACOS_PASSWORD:}
 
+erp:
+  idempotency:
+    enabled: true
+
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true

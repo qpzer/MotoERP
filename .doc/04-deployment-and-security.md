@@ -134,15 +134,17 @@ deploy/
 └── security/README.md
 scripts/
 ├── preflight.sh
+├── prepare-security.sh
 ├── start-infrastructure.sh
 ├── start.sh
 ├── stop.sh
+├── init-demo.sh
 ├── smoke.sh
 ├── rocketmq-smoke.sh
 └── sentinel-smoke.sh
 ```
 
-`init-demo.sh`、`reset-demo.sh` 和 `scripts/demo/*` 属 P6-02/P6-04 交付，当前不在 P1 文件清单中，不以规划名代替当前实际文件。`deploy/security/README.md` 只说明 SSH 隧道和本地密钥挂载方法，不保存私钥。
+`prepare-security.sh` 和 `init-demo.sh` 属 P2 已交付脚本；`reset-demo.sh` 和 `scripts/demo/*` 仍属 P6-02/P6-04，不以规划名代替实际文件。`deploy/security/README.md` 只说明 SSH 隧道和本地密钥挂载方法，不保存私钥。RSA 密钥仅位于被 Git 忽略的 `deploy/security/keys/`。
 
 ## 4. VM 与 Compose 网络
 
@@ -239,36 +241,39 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 
 实际入口为 `scripts/start.sh`，顺序如下：
 
-1. `scripts/preflight.sh` 检查 Ubuntu、4 vCPU、约 10 GiB 内存、Swap、磁盘、`192.168.1.2`/`10.13.13.5`、NTP、5173/8080、Docker、镜像摘要和部署文件；根文件系统低于 5 GiB 时失败退出。
-2. `./mvnw -B -DskipTests package` 完成全量后端构建；可用 `ERP_MAVEN_MODE=verify` 或 `clean-verify` 改为验证模式。构建后检查 7 个模块均产出 jar。
-3. 构建 Compose 镜像；BuildKit 不可用时回退到旧构建器并使用本地基础镜像。构建失败或超时即停止，不启动半套服务。
-4. `scripts/start-infrastructure.sh` 启动 MySQL 9.7.4 和 Redis，等待健康检查；核对 MySQL 版本、7 个 Schema、Nacos 10 张官方表、Seata 5 张官方表及种子行、最小权限账号和 root 仅本机。随后重启 MySQL 验证命名卷持久化。
-5. 启动 Nacos，执行 `bootstrap.sh` 创建 `erp-local` Namespace、`MOTO_ERP` Group 和配置，重启 Nacos 验证 Namespace/配置保留。
-6. 启动 Seata TC，核对 `erp_seata` 表、`/seata-server/libs/mysql-connector-j-9.7.0.jar` 和 Nacos 中 `seata-server` 注册；再启动独立 `seata-console` 并检查 `127.0.0.1:7091`。
-7. 启动 RocketMQ NameServer、Broker、Proxy 和 Sentinel Dashboard，等待各自健康检查；NameServer 的 MQAdmin 健康检查在 4 vCPU 上可能超时，脚本保留功能性 MQ 检查，但不会跳过 Broker 健康检查。
-8. 逐个启动应用：gateway、system、crm-sales、purchase、inventory-mes、accounting、frontend；每个服务等待 readiness 后再启动下一个。
-9. 检查 5173/8080 同时绑定 `192.168.1.2` 和 `10.13.13.5`；启动完成后由操作者运行 `scripts/smoke.sh` 做验收。P1 临时证据脚本 `scripts/p1-verify.sh` 已移除。
-10. 演示数据初始化尚未实现，属 P6-02；当前启动流程不隐式插入演示订单。
+1. `scripts/prepare-security.sh` 在 `.env` 已存在时复用或生成本地 RSA 密钥和缺失的 `ERP_DEMO_*` 密码变量，并补齐 System 的 UID/GID；已有值不覆盖、秘密不打印。只有一个密钥文件或密钥不匹配时失败，不擅自删除重建。
+2. `scripts/preflight.sh` 检查 Ubuntu、4 vCPU、约 10 GiB 内存、Swap、磁盘、`192.168.1.2`/`10.13.13.5`、NTP、5173/8080、Docker、镜像摘要、部署文件及 RSA 密钥有效性和配对关系；根文件系统低于 5 GiB 时失败退出。
+3. `./mvnw -B -DskipTests package` 完成全量后端构建；可用 `ERP_MAVEN_MODE=verify` 或 `clean-verify` 改为验证模式。构建后检查 7 个模块均产出 jar。
+4. 构建 Compose 镜像；BuildKit 不可用时回退到旧构建器并使用本地基础镜像。构建失败或超时即停止，不启动半套服务。
+5. `scripts/start-infrastructure.sh` 启动 MySQL 9.7.4 和 Redis，等待健康检查；核对 MySQL 版本、7 个 Schema、Nacos 10 张官方表、Seata 5 张官方表及种子行、最小权限账号和 root 仅本机。随后重启 MySQL 验证命名卷持久化。
+6. 启动 Nacos，执行 `bootstrap.sh` 创建 `erp-local` Namespace、`MOTO_ERP` Group 和配置，重启 Nacos 验证 Namespace/配置保留。
+7. 启动 Seata TC，核对 `erp_seata` 表、`/seata-server/libs/mysql-connector-j-9.7.0.jar` 和 Nacos 中 `seata-server` 注册；再启动独立 `seata-console` 并检查 `127.0.0.1:7091`。
+8. 启动 RocketMQ NameServer、Broker、Proxy 和 Sentinel Dashboard，等待各自健康检查；NameServer 的 MQAdmin 健康检查在 4 vCPU 上可能超时，脚本保留功能性 MQ 检查，但不会跳过 Broker 健康检查。
+9. 逐个启动应用：gateway、system、crm-sales、purchase、inventory-mes、accounting、frontend；每个服务等待 readiness 后再启动下一个。
+10. 检查 5173/8080 同时绑定 `192.168.1.2` 和 `10.13.13.5`；启动完成后执行 `scripts/init-demo.sh`，通过管理员认证 API 初始化基础资料，再由操作者运行 `scripts/smoke.sh` 做验收。P1 临时证据脚本 `scripts/p1-verify.sh` 已移除。
+11. P2 初始化客户、供应商、产品、仓库和单层 BOM，不隐式插入销售/采购订单、库存流水、财务单据或事件；这些业务仍由后续阶段实现。
 
 `depends_on` 只能表达顺序，不能代替健康检查和失败提示。启动脚本应在失败时指出具体组件和日志位置，不能无限等待。任一 MySQL 兼容检查失败时停止后续扩链并报告，不能跳过失败组件后继续宣称 P1 通过。
 
 ### 5.3 数据库初始化分工
 
 - MySQL 初始化脚本：创建 `erp_system`、`erp_sales`、`erp_purchase`、`erp_inventory`、`erp_accounting`、`erp_nacos`、`erp_seata` 七个 Schema、同名的仅限本 Schema 账号和权限，不承载业务表。已实测每个账号只能看到自己的 Schema，root 仅限 localhost。
+- 每个账号只具有本 Schema 的 `SELECT/INSERT/UPDATE/DELETE/CREATE/ALTER/INDEX/DROP`，无 `GRANT OPTION`、跨 Schema、表级或列级扩展授权。`02-accounts.sh` 在新卷初始化及每次基础设施启动时幂等执行，按当前本地环境变量修复账号密码和权限，不需要删除命名卷；不授予应用 root 或全局权限。
 - Nacos/Seata：使用与所锁定版本匹配的官方 SQL，保存于各自版本化初始化目录；Nacos 3.1.1 的 10 张表和 Seata 2.5.0 的 5 张表已在 MySQL 9.7.4 完整执行并通过重启持久化检查。
-- 业务表：由各服务自己的 Flyway 11.14.1 migration 创建。P1 已用最小空 Schema 迁移和代表性 JDBC CRUD 验证；五个业务 Schema 的完整建表和业务 CRUD 由 P2-01 继续。
+- 业务表：由各服务自己的 Flyway 11.14.1 migration 创建。P2 已从当时的空业务 Schema 完整迁移，最终版本为 System `V1`、Sales `V3`、Purchase `V2`、Inventory/MES `V4`、Accounting `V2`；Sales/Inventory 早期 `undo_log`、Inbox migration 保持原样，不修改已执行 SQL，幂等追溯索引通过增量 migration 添加。
+- P2 的五个业务 Schema 已分别使用对应最小权限账号完成事务内 `INSERT/SELECT/UPDATE/DELETE` 探针并回滚，确认无提交残留；API 真实 CRUD 由 System、CRM、Purchase、Inventory/MES 接口验收，Accounting 的财务业务接口仍属 P4。
 - `undo_log`：由 `erp-crm-sales` 和 `erp-inventory-mes` 的迁移分别创建在 `erp_sales`、`erp_inventory`。
-- 演示数据：独立于 Schema migration，使用显式 `demo` 初始化流程；不得让常规启动隐式插入演示订单。
+- 演示数据：独立于 Schema migration，使用 `scripts/init-demo.sh` 显式调用认证 API；不得隐式插入演示订单、流水或财务事件。
 
 每个应用使用只能访问自身 Schema 的数据库账号，不能使用 MySQL root 连接业务库。
 
 ### 5.4 演示账号与数据
 
-- 预置 `admin`、`sales`、`purchase`、`warehouse`、`production`、`finance` 等登录名。
-- 演示密码由本地 `ERP_DEMO_*` 环境变量提供；仓库只保存变量名和占位符。
-- System 的演示初始化器在启动时生成密码哈希，日志不得输出密码或哈希。
-- 业务演示数据包含产品、两个仓库、期初库存、客户、供应商和单层 BOM；AT/MQ 故障演示使用独立单据。
-- 初始化可重复执行，业务唯一键用于识别已存在数据。
+- 预置 `admin`、`sales`、`purchase`、`warehouse`、`production`、`finance` 六个登录名及对应六类角色。
+- 演示密码由本地 `ERP_DEMO_*` 环境变量提供；`prepare-security.sh` 只补缺失变量且不回显，仓库只保存变量名和占位符。System 的初始化器只在用户不存在时生成 BCrypt 哈希，不覆盖已修改密码；角色权限和分配关系可重复核对补齐。
+- `scripts/init-demo.sh` 初始化 `CU-001`、`SU-001`、三个产品、两个仓库和一个已生效的单层 BOM。脚本以管理员 JWT 调用 Gateway，先按业务编码查询，再使用固定幂等 Key 创建，可重复执行而不产生重复数据；不会在日志输出密码、哈希或令牌。
+- P2 不生成期初库存。期初库存及其流水应在 P3 库存功能中由库存服务维护，不通过跨 Schema SQL 绕过服务规则；AT/MQ 故障演示使用后续阶段的独立单据。
+- P2 冒烟使用 `SMOKE-`、`UI-` 前缀的可重复验收数据及一个最终停用的验收账号；不提供物理删除接口，不把验收数据混入业务闭环结论。
 
 ## 6. 配置与密钥管理
 
@@ -292,10 +297,10 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 
 ### 6.3 JWT 密钥
 
-- 本地初始化脚本生成 RSA 密钥对到未跟踪目录，已有密钥时不覆盖。
-- `erp-system` 只读挂载私钥和公钥；Gateway 及其他业务服务只挂载公钥。
-- 密钥文件权限限制为当前用户可读，不能打入前端、公共镜像或 Nacos 公共配置。
-- 首版不实现密钥轮换；文档明确说明这是演示限制。
+- `scripts/prepare-security.sh` 在密钥对不存在时生成 3072 位 RSA 密钥到未跟踪的 `deploy/security/keys/`；已有密钥不覆盖，缺少单个文件或配对失败时停止启动。
+- `erp-system` 只读挂载私钥和公钥；Gateway 及其他业务服务只挂载公钥，私钥不进入前端、公共镜像或 Nacos 公共配置。
+- 私钥权限为 `600`，所有者为当前宿主用户；System 以 `ERP_SYSTEM_UID/ERP_SYSTEM_GID` 指定的同一数值用户运行，不能通过改成其他用户可读来规避文件权限。公钥为 `644`。System 的 `JAVA_TOOL_OPTIONS=-Duser.home=/tmp`，避免应用向只读应用目录写 Nacos/Sentinel 文件。
+- 首版不实现密钥轮换；`.env` 的演示密码只初始化不存在的账号，修改已有密码须通过 ADMIN 用户管理接口，不能只替换环境变量后重启。
 
 ## 7. 认证与授权
 
@@ -305,8 +310,9 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 - Claims：`iss=moto-erp`、`aud=moto-erp`、`sub`、`username`、`authorities`、`jti`、`iat`、`exp`。
 - 访问令牌有效期默认 120 分钟；首版不实现刷新令牌。
 - Gateway 和每个业务服务验证签名、issuer、audience 和有效期。
-- Gateway 对注销 `jti` 查询 Redis，Key 为 `erp:auth:revoked:{jti}`，TTL 不超过令牌剩余有效期。
-- Redis 注销状态查询失败时，受保护请求失败关闭并返回 503，不能跳过安全检查。
+- Gateway 对注销 `jti` 查询 Redis，Key 为 `erp:auth:revoked:{jti}`，TTL 不超过令牌剩余有效期；验收使用 Redis `PTTL` 与 JWT `exp` 做毫秒级比较，避免秒级取整造成误判。
+- Redis 注销状态查询失败时，受保护请求失败关闭并返回 503，不能跳过安全检查；已实测停止 Redis 时返回 `DEPENDENCY_UNAVAILABLE` 和有效 `traceId`，恢复后请求正常。
+- 停用用户立即不能重新登录，`/me` 也拒绝已停用账号；角色/权限调整影响下次签发的 JWT。除显式注销外，首版已签发令牌中的权限声明可使用到原 `exp`，不提供按用户强制失效全部令牌或刷新令牌机制，生产环境应另行设计。
 - 业务服务默认无法从 VM 外部直接访问；Feign 透传当前用户 JWT，业务服务再次鉴权。
 - MQ 消费不伪造用户身份，审计主体记录 `SYSTEM` 和原始事件中的 `createdBy/traceId`。
 
@@ -355,7 +361,7 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 | Nacos | 768 MiB（reservation 512 MiB） | JVM `-Xms448m -Xmx448m` |
 | Seata TC + Console | 640 + 320 MiB | TC JVM `-Xmx384m`；Console 独立容器 `-Xmx192m` |
 | RocketMQ 全组件 | 1280 MiB | NameServer 256 + Broker 640 + Proxy 384 |
-| 6 个应用服务 | 2496 MiB | gateway 384、system 320、sales 512、purchase 384、inventory 512、accounting 384 |
+| 6 个应用服务 | 2496 MiB | gateway 384、system 320、sales 512、purchase 384、inventory 512、accounting 384；System 在 P2 实测后把 Metaspace 上限由 96 调至 128 MiB，堆/容器总限额不变 |
 | Redis、Sentinel、Nginx | 544 MiB | Redis 160、Sentinel 288、Nginx 96 |
 | 合计 | 6816 MiB | 另需为 Ubuntu、SSH、Docker 预留主机内存 |
 
@@ -430,3 +436,13 @@ P1 期间与最终验收的实际结果：
 10. 全组件运行无明显 OOM、持续 Swap 增长或磁盘失控，实测资源已回写文档。
 11. 重启环境后数据保留，重置脚本经确认后只清理本项目演示数据。
 12. 文档、Compose、脚本中的版本、地址、端口、路径、变量名和健康检查完全一致。
+
+## 13. 阶段 2 部署验收记录
+
+- **构建与启动**：`ERP_MAVEN_MODE=clean-verify ./scripts/start.sh` 已通过，后端 clean verify 和前端生产构建成功；之后以四个所属服务应用幂等索引增量 migration，未修改早期 migration。最终 16 个容器全部 healthy，前端和 Gateway 仍只绑定两个批准的 VM 地址。
+- **数据库**：最终 Flyway 版本为 System `V1`、Sales `V3`、Purchase `V2`、Inventory/MES `V4`、Accounting `V2`。五个业务 Schema 的最小权限账号分别完成事务内 DML 并回滚，无提交残留；项目 Schema 无物理外键，幂等追溯索引和重复前缀索引修正均已核对。
+- **业务与安全**：`scripts/smoke.sh` 全部通过，包含 188 个 API 断言、三轮 BOM 并发激活、八路同幂等键并发创建、六账号/六角色、停用用户、过期/注销 JWT、错误响应、日志脱敏和私钥隔离。Redis `PTTL` 不超过原 JWT 剩余毫秒；停止 Redis 时返回 503 和真实 `traceId`，恢复后请求成功。
+- **UI**：真实 Chrome 157 通过表单和点击完成管理员、销售角色登录、菜单与 403、客户停用、产品创建和 BOM 两版生效/作废；浏览器无未处理 JavaScript 异常，网络请求只使用同源 `/api`。主机缺少 Chrome 运行库时仅在项目临时目录解包验收所需库，未使用 sudo 或改变系统包；临时驱动、截图、profile 和运行库均已清理。
+- **幂等启动**：重复执行 `scripts/init-demo.sh` 后，六个演示用户、六个角色、约定客户/供应商、三个演示产品、两个仓库及一个 `FG-001` 生效 BOM 均无重复。其他 `SMOKE-`/`UI-` 验收数据保留状态，不提供物理删除；联调额外 `VERIFY-` 产品已停用。
+- **资源快照**：最终可用内存约 4316 MiB，Swap 使用约 398 MiB，连续采样无持续换页；根文件系统剩余约 70 GiB，所有应用 `OOMKilled=false`、当前重启次数为 0。System 使用 128 MiB Metaspace 上限，未提高容器总内存限额。
+- **回归限制**：本阶段未重新执行 P1 已删除探测接口对应的 Seata AT/RocketMQ 业务幂等场景，RocketMQ 仅执行保留的真实 CLI/Proxy 基础设施冒烟；AT、MQ 业务链路和 Feign 实际库存调用由 P3/P4 继续验收，不将 P1 的历史结果冒充本阶段新增业务结果。

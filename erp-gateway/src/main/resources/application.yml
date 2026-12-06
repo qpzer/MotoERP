@@ -54,7 +54,7 @@ spring:
             enabled: true
           httpclient:
             connect-timeout: 2000
-            response-timeout: 5s
+            response-timeout: 15s
           default-filters:
             - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials, RETAIN_FIRST
           globalcors:
@@ -74,6 +74,13 @@ spring:
                 allow-credentials: true
                 max-age: 3600
           routes:
+            - id: erp-system-auth
+              uri: lb://erp-system
+              predicates:
+                - Path=/api/auth/**
+              filters:
+                # /api/auth/login -> /auth/login; only the /api prefix is stripped.
+                - StripPrefix=1
             - id: erp-system
               uri: lb://erp-system
               predicates:
@@ -83,7 +90,7 @@ spring:
             - id: erp-crm-sales
               uri: lb://erp-crm-sales
               predicates:
-                - Path=/api/sales/**
+                - Path=/api/crm/**,/api/sales/**
               filters:
                 - StripPrefix=2
             - id: erp-purchase
@@ -92,10 +99,16 @@ spring:
                 - Path=/api/purchase/**
               filters:
                 - StripPrefix=2
-            - id: erp-inventory-mes
+            - id: erp-inventory-mes-inventory
               uri: lb://erp-inventory-mes
               predicates:
                 - Path=/api/inventory/**
+              filters:
+                - StripPrefix=2
+            - id: erp-inventory-mes-mes
+              uri: lb://erp-inventory-mes
+              predicates:
+                - Path=/api/mes/**
               filters:
                 - StripPrefix=2
             - id: erp-accounting
@@ -115,6 +128,11 @@ spring:
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD}
       timeout: 2s
+
+erp:
+  security:
+    jwt:
+      public-key: ${ERP_JWT_PUBLIC_KEY:file:/run/secrets/erp-jwt-public.pem}
 
 management:
   endpoints:

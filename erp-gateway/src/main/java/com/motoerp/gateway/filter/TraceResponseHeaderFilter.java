@@ -58,6 +58,25 @@ public class TraceResponseHeaderFilter implements WebFilter, Ordered {
         return chain.filter(exchange);
     }
 
+    static String currentTraceId(ServerWebExchange exchange) {
+        String captured = exchange.getAttribute(CAPTURED_TRACEPARENT);
+        if (captured != null) {
+            Optional<Traceparent> parsed = Traceparent.parse(captured);
+            if (parsed.isPresent()) {
+                return parsed.get().traceId();
+            }
+        }
+        Optional<ServerRequestObservationContext> observationContext =
+                ServerRequestObservationContext.findCurrent(exchange.getAttributes());
+        if (observationContext.isEmpty()) {
+            return null;
+        }
+        TracingObservationHandler.TracingContext tracingContext =
+                observationContext.get().get(TracingObservationHandler.TracingContext.class);
+        Span span = tracingContext == null ? null : tracingContext.getSpan();
+        return span == null || span.isNoop() ? null : span.context().traceId();
+    }
+
     private Traceparent currentTraceparent(ServerWebExchange exchange) {
         Optional<ServerRequestObservationContext> observationContext =
                 ServerRequestObservationContext.findCurrent(exchange.getAttributes());

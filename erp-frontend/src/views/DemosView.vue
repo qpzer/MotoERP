@@ -36,11 +36,11 @@ const demos: DemoEntry[] = [
 ]
 
 const stages = [
-  { label: '登录与权限', value: '阶段 2' },
-  { label: '销售与库存 AT', value: '阶段 3' },
-  { label: '采购、发货与财务', value: '阶段 4' },
-  { label: '生产与看板', value: '阶段 5' },
-  { label: '容错与演示手册', value: '阶段 6' },
+  { label: '登录、权限与基础资料', value: '阶段 2 · 已提供' },
+  { label: '销售与库存 AT', value: '阶段 3 · 后续' },
+  { label: '采购、发货与财务', value: '阶段 4 · 后续' },
+  { label: '生产与看板', value: '阶段 5 · 后续' },
+  { label: '容错与演示手册', value: '阶段 6 · 后续' },
 ]
 </script>
 
@@ -49,9 +49,12 @@ const stages = [
     <div class="page-heading">
       <div>
         <h1>中间件学习演示</h1>
-        <p>阶段 1 只提供最小系统状态与学习入口，不提前实现登录、权限或完整 ERP 界面。</p>
+        <p>
+          本页保留阶段 1 的中间件观察入口。阶段 2 已提供登录、权限、基础资料和 BOM 管理，
+          但不表示阶段 3–6 的业务页面已经实现。
+        </p>
       </div>
-      <ElTag type="info" effect="plain">阶段 1 范围</ElTag>
+      <ElTag type="info" effect="plain">阶段 1 学习入口</ElTag>
     </div>
 
     <ElAlert

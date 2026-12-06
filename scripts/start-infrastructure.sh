@@ -46,6 +46,12 @@ required_vars=(
     SEATA_CONSOLE_SECRET
     SENTINEL_DASHBOARD_USERNAME
     SENTINEL_DASHBOARD_PASSWORD
+    ERP_DEMO_ADMIN_PASSWORD
+    ERP_DEMO_SALES_PASSWORD
+    ERP_DEMO_PURCHASE_PASSWORD
+    ERP_DEMO_WAREHOUSE_PASSWORD
+    ERP_DEMO_PRODUCTION_PASSWORD
+    ERP_DEMO_FINANCE_PASSWORD
 )
 for var in "${required_vars[@]}"; do
     value="${!var:-}"
@@ -125,6 +131,9 @@ SH
 )"
 [ "$schema_count" = "7" ] || fail "expected 7 schemas, found $schema_count"
 log "all 7 schemas exist"
+compose exec -T mysql sh /docker-entrypoint-initdb.d/02-accounts.sh \
+    || fail "could not reconcile schema-scoped database privileges"
+log "schema accounts are restricted to their own migration and DML privileges"
 
 nacos_table_count="$(compose exec -T mysql sh -s <<'SH'
 MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=socket -uroot -N -B -e \

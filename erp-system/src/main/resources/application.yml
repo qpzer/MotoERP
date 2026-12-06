@@ -72,6 +72,13 @@ spring:
     virtual:
       enabled: true
 
+erp:
+  security:
+    jwt:
+      public-key: ${ERP_JWT_PUBLIC_KEY:file:/run/secrets/erp-jwt-public.pem}
+      private-key: ${ERP_JWT_PRIVATE_KEY:file:/run/secrets/erp-jwt-private.pem}
+      ttl-minutes: ${ERP_JWT_TTL_MINUTES:120}
+
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true

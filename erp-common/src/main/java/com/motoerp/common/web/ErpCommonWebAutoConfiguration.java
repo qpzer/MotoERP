@@ -28,6 +28,12 @@ public class ErpCommonWebAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    public ApiResponses apiResponses(ObjectProvider<Tracer> tracerProvider) {
+        return new ApiResponses(tracerProvider);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
     public ApiExceptionHandler apiExceptionHandler(ObjectProvider<Tracer> tracerProvider) {
         return new ApiExceptionHandler(tracerProvider);
     }

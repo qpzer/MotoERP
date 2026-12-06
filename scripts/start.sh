@@ -144,6 +144,10 @@ case "$java_version" in
     *) fail "JDK 25 is required, found '${java_version:-unknown}'" ;;
 esac
 
+[ -x "$ROOT_DIR/scripts/prepare-security.sh" ] || fail "scripts/prepare-security.sh is missing or not executable"
+[ -x "$ROOT_DIR/scripts/init-demo.sh" ] || fail "scripts/init-demo.sh is missing or not executable"
+"$ROOT_DIR/scripts/prepare-security.sh"
+
 log "running host and deployment preflight"
 "$ROOT_DIR/scripts/preflight.sh"
 
@@ -221,6 +225,9 @@ printf '%s\n' "$gateway_ports" | grep -q '192\.168\.1\.2:8080' \
     || fail "gateway is not bound to 192.168.1.2:8080"
 printf '%s\n' "$gateway_ports" | grep -q '10\.13\.13\.5:8080' \
     || fail "gateway is not bound to 10.13.13.5:8080"
+
+log "initializing demo master data through authenticated Gateway APIs"
+"$ROOT_DIR/scripts/init-demo.sh"
 
 compose ps
 
