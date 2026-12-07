@@ -150,6 +150,6 @@ logging:
     com.motoerp: INFO
     com.alibaba.nacos: WARN
     org.apache.rocketmq: WARN
-    io.seata: INFO
+    org.apache.seata: INFO
   pattern:
     level: "%5p [${spring.application.name:},%X{traceId:-},%X{spanId:-}]"

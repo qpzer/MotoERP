@@ -265,6 +265,7 @@ erDiagram
     INV_WAREHOUSE ||..o{ INV_STOCK_RESERVATION : reserves_at
     INV_ITEM ||..o{ INV_STOCK_LEDGER : moves
     INV_WAREHOUSE ||..o{ INV_STOCK_LEDGER : moves_at
+    INV_STOCK ||..o{ INV_STOCK_LEDGER : opening_balance
     INV_ITEM ||..o{ MES_BOM : defined_as
     MES_BOM ||..|{ MES_BOM_LINE : contains
     INV_ITEM ||..o{ MES_BOM_LINE : component
@@ -302,7 +303,7 @@ erDiagram
     }
     INV_STOCK_RESERVATION {
         bigint id PK
-        varchar request_id UK
+        varchar request_id "整单稳定请求号；与 owner_line_id 联合唯一"
         varchar owner_type "决定 owner_id 和 owner_line_id 的目标表"
         bigint owner_id FK "按 owner_type 关联 erp_sales.SALES_ORDER.id 或 MES_PRODUCTION_ORDER.id"
         bigint owner_line_id FK "按 owner_type 关联 erp_sales.SALES_ORDER_LINE.id 或 MES_PRODUCTION_MATERIAL.id"
@@ -318,8 +319,8 @@ erDiagram
         varchar movement_type
         int line_no
         varchar biz_type "决定 biz_id 和 biz_line_id 的目标表"
-        bigint biz_id FK "按 biz_type 关联 erp_sales.SHIPMENT_INSTRUCTION.id、erp_purchase.RECEIPT_INSTRUCTION.id 或 MES_PRODUCTION_ORDER.id"
-        bigint biz_line_id FK "按 biz_type 关联 erp_sales.SALES_ORDER_LINE.id、erp_purchase.PURCHASE_ORDER_LINE.id 或 MES_PRODUCTION_MATERIAL.id，可空"
+        bigint biz_id FK "按 biz_type 关联 erp_sales.SHIPMENT_INSTRUCTION.id、erp_purchase.RECEIPT_INSTRUCTION.id、MES_PRODUCTION_ORDER.id；OPENING_BALANCE 时关联库存 Schema 的 INV_STOCK.id"
+        bigint biz_line_id FK "按 biz_type 关联 erp_sales.SALES_ORDER_LINE.id、erp_purchase.PURCHASE_ORDER_LINE.id 或 MES_PRODUCTION_MATERIAL.id；期初或生产完工等无业务行来源时可空"
         bigint item_id FK "关联 INV_ITEM.id"
         bigint warehouse_id FK "关联 INV_WAREHOUSE.id"
         decimal on_hand_delta
@@ -364,7 +365,7 @@ erDiagram
 关系与约束：
 
 - `inv_stock(item_id, warehouse_id)` 联合唯一；`available_qty = on_hand_qty - reserved_qty` 由查询计算，不落库。
-- `inv_stock_reservation(owner_type, owner_id, owner_line_id)` 联合唯一，`request_id` 单列唯一。
+- `inv_stock_reservation(owner_type, owner_id, owner_line_id)` 联合唯一；`request_id` 在一次整单操作的全部行中相同，因此使用 `(request_id, owner_line_id)` 联合唯一而不是 `request_id` 单列唯一。每个 `request_id` 只能属于一个固定的 `owner_type/owner_id` 和完整行集合；重放必须逐项匹配，不能因首行相同就接受不同内容。
 - `owner_type=MANUFACTURING_ORDER` 时，`owner_id` 关联 `mes_production_order.id`，`owner_line_id` 关联 `mes_production_material.id`；`owner_type=SALES_ORDER` 时分别跨 Schema 关联 `erp_sales.sales_order.id`、`erp_sales.sales_order_line.id`。应用必须校验来源、行号和归属。
 - `inv_stock_ledger(request_id, movement_type, line_no)` 联合唯一；`biz_type/biz_id/biz_line_id` 是发货、收货、生产等多态逻辑来源，具体候选目标见 ER 备注和第 2.7 节。没有业务行来源的生产完工等流水允许 `biz_line_id=NULL`，不得用 0 代替缺失目标。
 - 产品和仓库与库存、预占、流水之间均为逻辑外键。创建相关记录时由本地事务校验目标存在；产品和仓库只停用不物理删除，保证历史流水可以持续追溯主数据。
@@ -765,6 +766,8 @@ GET            /api/sales/shipments/{shipmentId}
 
 `win` 只标记赢单，`convert` 负责“赢单 + 创建草稿单”。实现时可让 `convert` 接受赢单前的开放商机，但不得要求先调用 `win` 才能转单。
 
+P3 的受控故障演示接口为 `GET/POST /api/sales/demo/at-failure`，POST 请求体为 `{"enabled":true|false}`。接口只授予 ADMIN 的 `demo:fault:write` 权限，并要求显式演示模式；开关默认关闭、重启复位。它不是订单确认接口，也不能返回或伪造订单结果。
+
 ### 5.4 采购
 
 ```text
@@ -803,14 +806,18 @@ POST           /api/mes/production-orders/{id}/complete
 POST           /api/mes/production-orders/{id}/cancel
 ```
 
-不提供绕过单据的公开库存增减接口。服务间预占接口：
+不提供任意产品、数量或来源的公开库存增减接口。服务间预占及主数据校验接口：
 
 ```text
 POST /internal/inventory/reservations
 POST /internal/inventory/reservations/release
+GET  /internal/inventory/catalog/items/{id}
+GET  /internal/inventory/catalog/warehouses/{id}
 ```
 
-预占请求包含 `requestId`、`ownerType`、`ownerId`、`warehouseId` 和订单行；释放请求包含稳定 `requestId`、`ownerType`、`ownerId`。
+预占请求包含 `requestId`、`ownerType`、`ownerId`、`warehouseId` 和订单行 `{lineId,lineNo,itemId,quantity}`；释放请求包含稳定 `requestId`、`ownerType`、`ownerId`。两类内部接口都要求有效 JWT 和相应权限，不能匿名开放或经前端直接调用。
+
+`POST /api/inventory/demo/opening-stock` 是固定演示初始化命令，不接受任意产品、仓库、数量或业务来源，要求 ADMIN 的 `demo:stock:write` 权限、`Idempotency-Key` 和显式 `ERP_DEMO_OPENING_STOCK_ENABLED=true`。`scripts/init-demo.sh` 只在基础资料创建完成后调用；Inventory 以自己的稳定请求号写入期初库存和 `OPENING_BALANCE` 流水，重放不得重复增加库存。该端点不能演变为公开库存调整功能。
 
 ### 5.6 会计与看板
 
@@ -1020,6 +1027,12 @@ P2 实现补充：
 - 首次插入 `IN_PROGRESS` 记录，业务写入和 `COMPLETED` 响应快照在同一本地事务提交。发生业务或系统异常时记录 `FAILED`，不保存成功快照，允许相同 Key、相同请求体重试。
 - 同 Key 已完成请求返回首次保存的数据快照，外层响应使用本次请求的 `traceId`，不会重新执行动作；`resource_id` 仅追溯，不作为跨服务物理关联。过期时间默认创建后 24 小时，P2 不提供定时清理任务，业务唯一约束始终保留。
 - P2 已验证主数据/BOM 创建的重放与冲突，以及 BOM 生效/作废重放；处理中并发冲突由唯一索引和状态检查阻止。
+
+P3 全局事务补充：
+
+- `@GlobalTransactional` 位于 `IdempotencyService` 的外层入口，幂等完成快照与销售本地事务一起先提交，再由 Seata 完成全局提交；禁止在幂等组件已经开启的外层本地事务中才开启全局事务，否则会出现库存已全局提交而 Sales 本地回滚的窗口。
+- 全局失败不保存成功快照。新建的幂等占位和失败状态可以随全局回滚一起消失，因此不承诺 AT 失败后一定保留 `FAILED` 行；相同 Key 必须能重新执行，业务与库存唯一约束仍是防重底线。普通本地事务的 P2 `FAILED` 语义保持不变。
+- 草稿取消只走 Sales 本地事务；分派前的状态读取不能替代事务内的行锁、状态和版本条件复核。已确认订单的取消才开启 Sales + Inventory 的全局事务。
 
 ### 8.2 状态与金额并发
 

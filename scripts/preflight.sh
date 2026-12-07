@@ -55,7 +55,7 @@ avail_gib=$((avail_kib / 1024 / 1024))
 [ "$avail_gib" -ge 5 ] && ok "root filesystem free ${avail_gib} GiB" || fail "root filesystem free ${avail_gib} GiB is below 5 GiB"
 
 echo "== network and time =="
-if ip -brief addr show | grep -q '192\.168\.1\.2/'; then ok "192.168.1.2 is present"; else fail "192.168.1.2 is missing"; fi
+if ip -brief addr show | grep -q '192\.168\.1\.20/'; then ok "192.168.1.20 is present"; else fail "192.168.1.20 is missing"; fi
 if ip -brief addr show | grep -q '10\.13\.13\.5/'; then ok "10.13.13.5 is present"; else fail "10.13.13.5 is missing"; fi
 if command -v timedatectl >/dev/null && [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = "yes" ]; then
     ok "system clock is NTP synchronized"

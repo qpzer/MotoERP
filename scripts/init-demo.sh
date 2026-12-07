@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BASE_URL="${ERP_DEMO_GATEWAY_URL:-http://192.168.1.2:8080}"
+BASE_URL="${ERP_DEMO_GATEWAY_URL:-http://192.168.1.20:8080}"
 export ERP_DEMO_BASE_URL="$BASE_URL"
 export ERP_DEMO_ENV_FILE="$ROOT_DIR/deploy/compose/.env"
 
@@ -124,5 +124,7 @@ if bom is None:
 if bom["status"] == "DRAFT":
     request("POST", f"/api/mes/boms/{bom['id']}/activate", {},
             idem="DEMO-FG-001-BOM-V1-ACTIVATE", token=token)
-print("demo data ready: 6 accounts, 1 customer, 1 supplier, 3 products, 2 warehouses, 1 active BOM")
+request("POST", "/api/inventory/demo/opening-stock", {},
+        idem="DEMO-OPENING-STOCK-INITIALIZE", token=token)
+print("demo data ready: 6 accounts, 1 customer, 1 supplier, 3 products, 2 warehouses, 1 active BOM, 6 opening balances")
 PY

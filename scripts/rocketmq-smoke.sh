@@ -83,7 +83,9 @@ log "checking the RocketMQ 5.x Proxy endpoints"
 compose exec -T rocketmq-broker bash -c \
     'exec 3<>/dev/tcp/rocketmq-proxy/8081 && exec 4<>/dev/tcp/rocketmq-proxy/8080' \
     || fail "proxy gRPC 8081 or remoting 8080 is not reachable on rocketmq-proxy"
-compose logs --no-color rocketmq-proxy 2>&1 | grep -q 'rocketmq-proxy startup successfully' \
+proxy_logs="$(compose logs --no-color rocketmq-proxy 2>&1)" \
+    || fail "could not read rocketmq-proxy logs"
+[[ "$proxy_logs" == *"rocketmq-proxy startup successfully"* ]] \
     || fail "proxy startup marker is absent from rocketmq-proxy logs"
 
 log "sending one real message through the Proxy remoting endpoint"

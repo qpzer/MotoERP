@@ -18,7 +18,7 @@
 | Swap | 4 GiB；扩容后全栈运行及冒烟复验时未使用 |
 | 磁盘 | 虚拟盘 120 GiB；`/dev/sda3` 与 LVM 根卷均为 116.9 GiB，ext4 根文件系统容量 115 GiB，扩容后约 82 GiB 可用 |
 | Docker 数据 | `/var/lib/docker`，overlayfs |
-| 局域网接口 | `ens160=192.168.1.2/24`，当前由 DHCP 分配 |
+| 局域网接口 | `ens160=192.168.1.20/24`，用户已固定局域网地址 |
 | WireGuard 接口 | `wg0=10.13.13.5/32` |
 | 时间 | `Etc/UTC`，系统时钟已同步，NTP 服务 active |
 | Java | 构建 Eclipse Temurin OpenJDK 25.0.5+8；容器运行 Temurin 25.0.5.1+2 |
@@ -150,8 +150,9 @@ scripts/
 
 ### 4.1 地址管理
 
-- VM 局域网地址为 `192.168.1.2`，WireGuard 地址为 `10.13.13.5`。
+- VM 局域网地址为 `192.168.1.20`，WireGuard 地址为 `10.13.13.5`。
 - 为 `ens160` 配置静态地址或在 DHCP 服务器上设置地址保留，避免重启后 IP 改变导致 Compose 绑定、CORS 和演示书签失效。
+- 地址变更后须通过标准启动让 Compose 重建端口映射有差异的 Gateway/前端容器；仅修改文本不会迁移现有容器，也不能让仍在使用旧地址的端口绑定生效。`prepare-security.sh` 会处理精确匹配的旧演示 Origin，再执行地址、健康检查和双地址绑定验收。
 - `wg0` 地址和路由由用户现有 WireGuard 配置管理；项目不修改私钥、Peer 或路由配置。
 - P1 启动前检查两个地址仍存在于本机接口；地址缺失时启动失败并给出明确提示，不回退到 `0.0.0.0`。
 
@@ -167,8 +168,8 @@ scripts/
 
 | 入口 | VM 端口 | 绑定地址 | 允许范围 |
 | --- | ---: | --- | --- |
-| 前端 Nginx | 5173 | `192.168.1.2`、`10.13.13.5` | 局域网和 WireGuard 访问端 |
-| Gateway | 8080 | `192.168.1.2`、`10.13.13.5` | 局域网和 WireGuard 访问端 |
+| 前端 Nginx | 5173 | `192.168.1.20`、`10.13.13.5` | 局域网和 WireGuard 访问端 |
+| Gateway | 8080 | `192.168.1.20`、`10.13.13.5` | 局域网和 WireGuard 访问端 |
 | Nacos Console | 8848 | `127.0.0.1` | 仅 VM 本机及 SSH 隧道；容器内 Console 监听 8080 |
 | Seata Console | 7091 | `127.0.0.1` | 仅 VM 本机及 SSH 隧道；容器内 `seata-naming-server` 监听 8081 |
 | Sentinel Dashboard | 8858 | `127.0.0.1` | 仅 VM 本机及 SSH 隧道 |
@@ -183,11 +184,11 @@ Seata TC 使用容器内 8091；Console 由独立 `apache/seata-naming-server:2.
 services:
   erp-frontend:
     ports:
-      - "192.168.1.2:5173:80"
+      - "192.168.1.20:5173:80"
       - "10.13.13.5:5173:80"
   erp-gateway:
     ports:
-      - "192.168.1.2:8080:8080"
+      - "192.168.1.20:8080:8080"
       - "10.13.13.5:8080:8080"
 ```
 
@@ -199,7 +200,7 @@ Nacos Client gRPC、Seata TC、RocketMQ NameServer/Broker/Proxy、MySQL 和 Redi
 
 首版演示入口：
 
-- `http://192.168.1.2:5173`
+- `http://192.168.1.20:5173`
 - `http://10.13.13.5:5173`
 - Gateway 对应使用两个地址的 `8080` 端口。
 
@@ -218,10 +219,10 @@ ssh -N -o ExitOnForwardFailure=yes \
   -L 8848:127.0.0.1:8848 \
   -L 7091:127.0.0.1:7091 \
   -L 8858:127.0.0.1:8858 \
-  <vm-user>@192.168.1.2
+  <vm-user>@192.168.1.20
 ```
 
-WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立单条隧道，例如 `ssh -N -o ExitOnForwardFailure=yes -L 8848:127.0.0.1:8848 <vm-user>@192.168.1.2`。隧道只转发 VM 回环端口，不改变 Compose 绑定；关闭 SSH 会话即停止访问。
+WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立单条隧道，例如 `ssh -N -o ExitOnForwardFailure=yes -L 8848:127.0.0.1:8848 <vm-user>@192.168.1.20`。隧道只转发 VM 回环端口，不改变 Compose 绑定；关闭 SSH 会话即停止访问。
 
 最终验收已使用临时 ed25519 密钥实际建立到 VM `127.0.0.1` 的 Nacos 8848、Seata 7091、Sentinel 8858 三条转发，三个控制台均返回 HTTP 200；测试后已恢复 `authorized_keys` 原内容并删除临时密钥，未保留额外密钥或隧道进程。
 
@@ -230,7 +231,7 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 ### 5.1 启动前检查
 
 1. 检查 Ubuntu、4 vCPU、约 10 GiB 内存、Swap、可用磁盘和 Docker 状态。
-2. 检查 `192.168.1.2`、`10.13.13.5`、SSH、NTP 和 5173/8080 等端口占用。
+2. 检查 `192.168.1.20`、`10.13.13.5`、SSH、NTP 和 5173/8080 等端口占用。
 3. 复验 `node --version`、`npm --version` 及 `libatomic.so.1` 的系统解析；前端标准生产构建已在 Node 26.13.0 下通过，不再安排临时动态库绕过方案。
 4. 使用 `docker image inspect mysql:9.7.4` 核对本机镜像、`linux/amd64` 架构和记录摘要；Compose 必须固定 `mysql:9.7.4` 及 `pull_policy: if_not_present`，不得改用漂浮标签。
 5. 检查 Git 作者信息和 `git ls-remote git@github.com:qpzer/MotoERP.git`，但不读取私钥或输出认证材料。
@@ -241,8 +242,8 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 
 实际入口为 `scripts/start.sh`，顺序如下：
 
-1. `scripts/prepare-security.sh` 在 `.env` 已存在时复用或生成本地 RSA 密钥和缺失的 `ERP_DEMO_*` 密码变量，并补齐 System 的 UID/GID；已有值不覆盖、秘密不打印。只有一个密钥文件或密钥不匹配时失败，不擅自删除重建。
-2. `scripts/preflight.sh` 检查 Ubuntu、4 vCPU、约 10 GiB 内存、Swap、磁盘、`192.168.1.2`/`10.13.13.5`、NTP、5173/8080、Docker、镜像摘要、部署文件及 RSA 密钥有效性和配对关系；根文件系统低于 5 GiB 时失败退出。
+1. `scripts/prepare-security.sh` 在 `.env` 已存在时复用或生成本地 RSA 密钥和缺失的 `ERP_DEMO_*` 密码变量，并补齐 System 的 UID/GID；已有秘密不覆盖、不打印。只有一个密钥文件或密钥不匹配时失败，不擅自删除重建。局域网地址改为 `192.168.1.20` 后，该脚本仅当 `ERP_FRONTEND_ORIGINS` 精确等于旧的两个演示 Origin 时迁移为新组合，不回显该配置，不覆盖自定义 Origin；重复执行不会重复修改。
+2. `scripts/preflight.sh` 检查 Ubuntu、4 vCPU、约 10 GiB 内存、Swap、磁盘、`192.168.1.20`/`10.13.13.5`、NTP、5173/8080、Docker、镜像摘要、部署文件及 RSA 密钥有效性和配对关系；根文件系统低于 5 GiB 时失败退出。
 3. `./mvnw -B -DskipTests package` 完成全量后端构建；可用 `ERP_MAVEN_MODE=verify` 或 `clean-verify` 改为验证模式。构建后检查 7 个模块均产出 jar。
 4. 构建 Compose 镜像；BuildKit 不可用时回退到旧构建器并使用本地基础镜像。构建失败或超时即停止，不启动半套服务。
 5. `scripts/start-infrastructure.sh` 启动 MySQL 9.7.4 和 Redis，等待健康检查；核对 MySQL 版本、7 个 Schema、Nacos 10 张官方表、Seata 5 张官方表及种子行、最小权限账号和 root 仅本机。随后重启 MySQL 验证命名卷持久化。
@@ -250,8 +251,8 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 7. 启动 Seata TC，核对 `erp_seata` 表、`/seata-server/libs/mysql-connector-j-9.7.0.jar` 和 Nacos 中 `seata-server` 注册；再启动独立 `seata-console` 并检查 `127.0.0.1:7091`。
 8. 启动 RocketMQ NameServer、Broker、Proxy 和 Sentinel Dashboard，等待各自健康检查；NameServer 的 MQAdmin 健康检查在 4 vCPU 上可能超时，脚本保留功能性 MQ 检查，但不会跳过 Broker 健康检查。
 9. 逐个启动应用：gateway、system、crm-sales、purchase、inventory-mes、accounting、frontend；每个服务等待 readiness 后再启动下一个。
-10. 检查 5173/8080 同时绑定 `192.168.1.2` 和 `10.13.13.5`；启动完成后执行 `scripts/init-demo.sh`，通过管理员认证 API 初始化基础资料，再由操作者运行 `scripts/smoke.sh` 做验收。P1 临时证据脚本 `scripts/p1-verify.sh` 已移除。
-11. P2 初始化客户、供应商、产品、仓库和单层 BOM，不隐式插入销售/采购订单、库存流水、财务单据或事件；这些业务仍由后续阶段实现。
+10. 检查 5173/8080 同时绑定 `192.168.1.20` 和 `10.13.13.5`；启动完成后执行 `scripts/init-demo.sh`，通过管理员认证 API 初始化基础资料，再调用 Inventory 自有的固定期初库存命令，最后由操作者运行 `scripts/smoke.sh` 做验收。P1 临时证据脚本 `scripts/p1-verify.sh` 已移除。
+11. P3 初始化客户、供应商、产品、仓库、单层 BOM 和固定演示期初库存，不隐式插入销售/采购订单、预占、财务单据或事件；这些业务仍由用户操作或后续阶段实现。期初库存命令只有显式 `ERP_DEMO_OPENING_STOCK_ENABLED=true` 且管理员具有 `demo:stock:write` 权限时可用，不能用来写入任意数量。
 
 `depends_on` 只能表达顺序，不能代替健康检查和失败提示。启动脚本应在失败时指出具体组件和日志位置，不能无限等待。任一 MySQL 兼容检查失败时停止后续扩链并报告，不能跳过失败组件后继续宣称 P1 通过。
 
@@ -261,6 +262,7 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 - 每个账号只具有本 Schema 的 `SELECT/INSERT/UPDATE/DELETE/CREATE/ALTER/INDEX/DROP`，无 `GRANT OPTION`、跨 Schema、表级或列级扩展授权。`02-accounts.sh` 在新卷初始化及每次基础设施启动时幂等执行，按当前本地环境变量修复账号密码和权限，不需要删除命名卷；不授予应用 root 或全局权限。
 - Nacos/Seata：使用与所锁定版本匹配的官方 SQL，保存于各自版本化初始化目录；Nacos 3.1.1 的 10 张表和 Seata 2.5.0 的 5 张表已在 MySQL 9.7.4 完整执行并通过重启持久化检查。
 - 业务表：由各服务自己的 Flyway 11.14.1 migration 创建。P2 已从当时的空业务 Schema 完整迁移，最终版本为 System `V1`、Sales `V3`、Purchase `V2`、Inventory/MES `V4`、Accounting `V2`；Sales/Inventory 早期 `undo_log`、Inbox migration 保持原样，不修改已执行 SQL，幂等追溯索引通过增量 migration 添加。
+- P3 新增并实际应用 Inventory `V5__inventory_stock_reservation_index.sql`，把预占请求单列唯一改为 `(request_id, owner_line_id)` 联合唯一，保留业务来源行唯一约束，不添加冗余的 `request_id` 单列索引。其余 Schema 版本保持 System `V1`、Sales `V3`、Purchase `V2`、Accounting `V2`。
 - P2 的五个业务 Schema 已分别使用对应最小权限账号完成事务内 `INSERT/SELECT/UPDATE/DELETE` 探针并回滚，确认无提交残留；API 真实 CRUD 由 System、CRM、Purchase、Inventory/MES 接口验收，Accounting 的财务业务接口仍属 P4。
 - `undo_log`：由 `erp-crm-sales` 和 `erp-inventory-mes` 的迁移分别创建在 `erp_sales`、`erp_inventory`。
 - 演示数据：独立于 Schema migration，使用 `scripts/init-demo.sh` 显式调用认证 API；不得隐式插入演示订单、流水或财务事件。
@@ -272,8 +274,9 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 - 预置 `admin`、`sales`、`purchase`、`warehouse`、`production`、`finance` 六个登录名及对应六类角色。
 - 演示密码由本地 `ERP_DEMO_*` 环境变量提供；`prepare-security.sh` 只补缺失变量且不回显，仓库只保存变量名和占位符。System 的初始化器只在用户不存在时生成 BCrypt 哈希，不覆盖已修改密码；角色权限和分配关系可重复核对补齐。
 - `scripts/init-demo.sh` 初始化 `CU-001`、`SU-001`、三个产品、两个仓库和一个已生效的单层 BOM。脚本以管理员 JWT 调用 Gateway，先按业务编码查询，再使用固定幂等 Key 创建，可重复执行而不产生重复数据；不会在日志输出密码、哈希或令牌。
-- P2 不生成期初库存。期初库存及其流水应在 P3 库存功能中由库存服务维护，不通过跨 Schema SQL 绕过服务规则；AT/MQ 故障演示使用后续阶段的独立单据。
-- P2 冒烟使用 `SMOKE-`、`UI-` 前缀的可重复验收数据及一个最终停用的验收账号；不提供物理删除接口，不把验收数据混入业务闭环结论。
+- P2 不生成期初库存。P3 的 `scripts/init-demo.sh` 在基础资料完成后调用 `POST /api/inventory/demo/opening-stock`，由 Inventory 服务写入 WH-001 的 MAT-001/MAT-002=100、FG-001=20，以及 WH-002 的三个产品各 10，并追加 `OPENING_BALANCE` 流水；不通过跨 Schema SQL 绕过服务规则。命令只接受空对象，使用稳定请求号，重复初始化不重复增加库存。
+- `ERP_DEMO_ENABLED=true` 才允许管理员设置 AT 故障开关；开关状态在 Sales 内存中，默认和重启后均为关闭。`ERP_DEMO_OPENING_STOCK_ENABLED=false` 禁用固定期初库存命令。两个变量是本地演示能力，不包含密码或通用库存调整权限。
+- 冒烟使用 `SMOKE-`、`UI-` 前缀的可重复验收数据及最终停用的验收账号；P3 订单按状态机确认或取消并保留历史，不提供物理删除接口，不把验收数据混入未实现的发货/财务闭环结论。
 
 ## 6. 配置与密钥管理
 
@@ -353,7 +356,7 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 
 ### 9.3 资源预算与实测
 
-以下为当前 Compose 实际 `mem_limit` 合计，不等于实测 RSS；实测占用低于上限。VM 已扩容到 4 vCPU、10 GiB 内存和 120 GiB 虚拟盘，Compose 限额暂不提高，保留主机与构建余量：
+以下为当前 Compose 实际 `mem_limit` 合计，不等于实测 RSS；实测占用低于上限。VM 为 4 vCPU、10 GiB 内存和 120 GiB 虚拟盘。P3 两次内核日志确认 System 在 320 MiB 上限发生 cgroup OOM，因此只将 System 调至 448 MiB，保留原 JVM 堆、Metaspace 和直接内存参数，其余组件限额不变：
 
 | 资源组 | Compose 内存上限 | 说明 |
 | --- | ---: | --- |
@@ -361,9 +364,9 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 | Nacos | 768 MiB（reservation 512 MiB） | JVM `-Xms448m -Xmx448m` |
 | Seata TC + Console | 640 + 320 MiB | TC JVM `-Xmx384m`；Console 独立容器 `-Xmx192m` |
 | RocketMQ 全组件 | 1280 MiB | NameServer 256 + Broker 640 + Proxy 384 |
-| 6 个应用服务 | 2496 MiB | gateway 384、system 320、sales 512、purchase 384、inventory 512、accounting 384；System 在 P2 实测后把 Metaspace 上限由 96 调至 128 MiB，堆/容器总限额不变 |
+| 6 个应用服务 | 2624 MiB | gateway 384、system 448、sales 512、purchase 384、inventory 512、accounting 384；System 保持 `-Xmx128m`、Metaspace 128 MiB，增加的是进程原生内存余量 |
 | Redis、Sentinel、Nginx | 544 MiB | Redis 160、Sentinel 288、Nginx 96 |
-| 合计 | 6816 MiB | 另需为 Ubuntu、SSH、Docker 预留主机内存 |
+| 合计 | 6944 MiB | 另需为 Ubuntu、SSH、Docker 预留主机内存 |
 
 扩容前最终验收快照（2026-12-05，`ERP_MAVEN_MODE=clean-verify` 干净构建、全新 `moto-erp-mysql-data` 卷，16 个容器全部 healthy）：
 
@@ -427,7 +430,7 @@ P1 期间与最终验收的实际结果：
 1. 从只有源码、文档和本地环境变量的状态开始，按命令完成构建和启动。
 2. Node.js/npm 无需临时动态库路径即可直接运行，后端和前端标准生产构建通过。
 3. 所有必需容器健康，6 个应用注册到正确 Nacos Namespace。
-4. 前端和 Gateway 可通过 `192.168.1.2`、`10.13.13.5` 访问，且只发布 5173/8080 等已批准入口。
+4. 前端和 Gateway 可通过 `192.168.1.20`、`10.13.13.5` 访问，且只发布 5173/8080 等已批准入口。
 5. Nacos、Seata、Sentinel 控制台不能经两个外部地址直接访问，但可通过 SSH 隧道打开。
 6. MySQL、Redis、RocketMQ 和业务服务不能从 VM 外部绕过 Gateway 访问。
 7. 前端只通过 Gateway 完成登录和真实 API 调用，CORS 与两个 Origin 一致。
@@ -446,3 +449,42 @@ P1 期间与最终验收的实际结果：
 - **幂等启动**：重复执行 `scripts/init-demo.sh` 后，六个演示用户、六个角色、约定客户/供应商、三个演示产品、两个仓库及一个 `FG-001` 生效 BOM 均无重复。其他 `SMOKE-`/`UI-` 验收数据保留状态，不提供物理删除；联调额外 `VERIFY-` 产品已停用。
 - **资源快照**：最终可用内存约 4316 MiB，Swap 使用约 398 MiB，连续采样无持续换页；根文件系统剩余约 70 GiB，所有应用 `OOMKilled=false`、当前重启次数为 0。System 使用 128 MiB Metaspace 上限，未提高容器总内存限额。
 - **回归限制**：本阶段未重新执行 P1 已删除探测接口对应的 Seata AT/RocketMQ 业务幂等场景，RocketMQ 仅执行保留的真实 CLI/Proxy 基础设施冒烟；AT、MQ 业务链路和 Feign 实际库存调用由 P3/P4 继续验收，不将 P1 的历史结果冒充本阶段新增业务结果。
+
+## 14. 阶段 3 固定演示与 AC-03 操作步骤
+
+### 14.1 固定数据与正常链路
+
+1. 保持本地 `.env` 的 `ERP_DEMO_ENABLED=true`、`ERP_DEMO_OPENING_STOCK_ENABLED=true`，执行 `./scripts/init-demo.sh`。该命令只初始化固定主数据和期初库存，不自动创建订单。
+2. 使用 `sales` 登录前端，选择 `CU-001`，在联系人页新增联系人，在商机页创建商机并添加跟进。
+3. 将开放商机转为草稿：仓库选 `WH-001`，产品选 `MAT-001` 和 `MAT-002`，分别填写正数数量和成交单价。检查服务端计算的行金额和总金额，保存后订单为 `DRAFT`。
+4. 确认订单，订单应进入 `CONFIRMED`。记录实际订单 ID，在库存页的预占和流水页按 `SO-CONFIRM:{订单ID}` 查询，逐行核对 `RESERVED`、`SALES_RESERVE` 和 `reservedDelta=+quantity`。
+5. 取消已确认订单，订单应进入 `CANCELLED`；预占变为 `RELEASED`，按 `SO-CANCEL:{订单ID}` 可查询 `SALES_RELEASE`，预占量恢复。已取消和已确认订单不能再次编辑。
+
+同一商机只能转一张订单；同 Key 重放返回首次结果，不重复创建或预占。本阶段没有发货、采购收货、应收应付或业务 MQ 消费入口。
+
+### 14.2 AC-03 强制回滚
+
+1. 管理员在“销售订单”页确认 AT 故障卡初始为“已关闭”，阅读提示后开启“库存预占后、销售提交前”故障。只有 `demo:fault:write` 权限能访问，普通销售账号看不到该卡片。
+2. 使用 `sales` 新建一张至少两行的 `DRAFT` 订单，点击确认。预期接口返回 HTTP 503、错误码 `DEMO_AT_ROLLBACK`，页面显示中文原因和可复制 `traceId`，不能显示确认成功。
+3. 刷新订单仍为 `DRAFT`，版本不变；按 `SO-CONFIRM:{订单ID}` 查询不到预占和预占流水。两个服务的库存数量及版本均恢复到操作前，确认/取消不产生 Outbox 或后续财务事件。
+4. 根据响应 `traceId` 检查 Sales、Inventory 和 Seata 日志；同一链路的 XID 可从 Sales 的 `demo AT rollback triggered` 日志获得，并应能在 Inventory/Seata 的回滚日志中找到。完成后两端 `undo_log` 应清理本次记录。
+5. 返回管理员页面显式关闭故障，并刷新确认状态为“已关闭”。在原销售页面直接重试同一确认动作会复用原幂等键；全局回滚可能删除失败的幂等占位，这是允许行为，重试必须能够成功。若刷新整个前端页面，会生成新幂等键，但库存稳定请求号仍防止重复预占。
+6. 成功后取消订单以释放预占。演示结束必须再次确认故障开关为关闭；服务重启也会将内存开关复位为关闭。
+
+日志查看使用项目 Compose 文件，不需要也不应读取秘密：
+
+```bash
+docker compose --env-file deploy/compose/.env -p moto-erp \
+  -f deploy/compose/docker-compose.yml logs --since 15m \
+  erp-crm-sales erp-inventory-mes seata
+```
+
+`./scripts/smoke.sh` 会自动创建带唯一后缀的 P3 验收订单并执行上述回滚、重试和清理；它会写入并保留历史验收数据，不应在非演示环境运行。非演示模式下故障接口返回 403，固定期初库存命令返回 404。
+
+## 15. 阶段 3 部署验收记录
+
+- **构建、地址与启动**：2026-12-07 重新执行 `ERP_MAVEN_MODE=clean-verify ./scripts/start.sh`，后端 clean verify、前端生产镜像构建、基础设施持久化、7 个应用逐一健康检查及固定演示初始化均成功，16 个容器全部 healthy。前端和 Gateway 同时绑定 `192.168.1.20`、`10.13.13.5`；本机旧演示 Origin 由安全准备脚本迁移到新组合，未覆盖其他秘密或打印其值。
+- **真实接口与 AT**：`./scripts/smoke.sh` 全部通过。P2 完成 181 个真实请求，P3 完成 **552 项断言**；覆盖 CRM 联系人/商机/跟进/转单，订单金额和编辑，多行预占与释放，幂等重放，库存不足整单回滚，AC-03 受控故障、同 Key 重试及 XID/traceId 关联。失败后幂等占位可能随全局事务回滚，但相同 Key 重试必须成功；演示结束故障开关已关闭。无物理外键、最小数据库权限、日志脱敏和私钥隔离继续通过。
+- **UI 与安全边界**：真实 Chrome 已通过表单和按钮完成 CRM、两行订单、金额编辑、确认/取消和流水检查，覆盖管理员/销售菜单、仓库只读、403 和 AT 故障提示。最终在新地址再次执行只读复核，确认订单搜索提示、列表 `WH-001` 仓库编码、同源 `/api`、故障关闭，无未处理 JavaScript 异常或 HTTP 错误，未写入业务订单。临时浏览器驱动、profile 和运行库均已清理，没有修改系统软件包。非演示模式下故障接口返回 403，固定期初库存命令返回 404。
+- **OOM 与最终资源**：内核证据确认旧 System 320 MiB 限额曾两次发生 cgroup OOM；本次仅将其调整为 **448 MiB**，保留 128 MiB 堆、128 MiB Metaspace 等原 JVM 限制。最终 System `HostConfig.Memory=469762048`，7 个应用重启计数均为 0，`OOMKilled=false`；从本次固定地址迁移启动以来内核无新增 OOM。最终可用内存约 **4027 MiB**，Swap 使用 **0**，根文件系统余量约 **58 GiB**。RocketMQ CLI/Proxy、Seata Console、Sentinel 登录及端口收敛均再次通过。
+- **阶段边界**：本阶段只交付 CRM、销售订单和库存预占强一致链。发货、采购收货、应收应付、业务 Outbox 中继与 MQ 故障恢复属于 P4，不因已有表或 RocketMQ 基础设施冒烟通过而视为已完成。

@@ -67,6 +67,36 @@ const routes: RouteRecordRaw[] = [
         meta: { title: 'BOM 管理', permission: 'mes:bom:read' },
       },
       {
+        path: 'contacts',
+        name: 'contacts',
+        component: () => import('../views/ContactsView.vue'),
+        meta: { title: '联系人管理', permission: 'crm:contact:read' },
+      },
+      {
+        path: 'opportunities',
+        name: 'opportunities',
+        component: () => import('../views/OpportunitiesView.vue'),
+        meta: { title: '商机管理', permission: 'crm:opportunity:read' },
+      },
+      {
+        path: 'follow-ups',
+        name: 'follow-ups',
+        component: () => import('../views/FollowUpsView.vue'),
+        meta: { title: '客户跟进', permission: 'crm:follow-up:read' },
+      },
+      {
+        path: 'sales-orders',
+        name: 'sales-orders',
+        component: () => import('../views/SalesOrdersView.vue'),
+        meta: { title: '销售订单', permission: 'sales:order:read' },
+      },
+      {
+        path: 'stocks',
+        name: 'stocks',
+        component: () => import('../views/StocksView.vue'),
+        meta: { title: '库存查询', permission: 'inventory:stock:read' },
+      },
+      {
         path: 'demos',
         name: 'middleware-demos',
         component: () => import('../views/DemosView.vue'),

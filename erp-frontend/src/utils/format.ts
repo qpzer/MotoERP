@@ -17,3 +17,34 @@ export function textValue(value: unknown): string {
   }
   return String(value)
 }
+
+export function formatMoney(value: unknown): string {
+  const number = Number(value)
+  if (!Number.isFinite(number)) {
+    return '-'
+  }
+  return `¥${number.toLocaleString('zh-CN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`
+}
+
+export function formatQuantity(value: unknown): string {
+  const number = Number(value)
+  if (!Number.isFinite(number)) {
+    return '-'
+  }
+  return number.toLocaleString('zh-CN', {
+    minimumFractionDigits: 3,
+    maximumFractionDigits: 3,
+  })
+}
+
+export function formatDelta(value: unknown): string {
+  const number = Number(value)
+  if (!Number.isFinite(number)) {
+    return '-'
+  }
+  const formatted = formatQuantity(number)
+  return number > 0 ? `+${formatted}` : formatted
+}

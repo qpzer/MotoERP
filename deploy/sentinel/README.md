@@ -74,6 +74,6 @@ Nacos; versioned rules remain a later deliverable.
 ```
 
 The script requires the `moto-erp` Compose project and the dashboard to be
-running. It fails if the console is reachable through `192.168.1.2` or
+running. It fails if the console is reachable through `192.168.1.20` or
 `10.13.13.5`. `scripts/smoke.sh` calls it with the six expected application
 names to verify that the dashboard sees the whole stack.

@@ -24,7 +24,7 @@ published="$(compose port sentinel 8858)"
 [ "$published" = "127.0.0.1:8858" ] \
     || fail "Sentinel is published as '$published', expected only 127.0.0.1:8858"
 
-for address in 192.168.1.2 10.13.13.5; do
+for address in 192.168.1.20 10.13.13.5; do
     if curl --noproxy '*' -fsS --connect-timeout 2 --max-time 3 \
         "http://$address:8858/login.html" >/dev/null 2>&1; then
         fail "Sentinel console is reachable through $address:8858; it must stay loopback-only"

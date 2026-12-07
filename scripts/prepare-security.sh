@@ -16,6 +16,33 @@ fail() {
 [ -f "$ENV_FILE" ] || fail "missing deploy/compose/.env; copy .env.example and fill the infrastructure passwords"
 command -v openssl >/dev/null || fail "openssl is required"
 chmod 600 "$ENV_FILE"
+OLD_FRONTEND_ORIGINS='http://192.168.1.2:5173,http://10.13.13.5:5173'
+NEW_FRONTEND_ORIGINS='http://192.168.1.20:5173,http://10.13.13.5:5173'
+current_origins=''
+while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+        ERP_FRONTEND_ORIGINS=*) current_origins="${line#ERP_FRONTEND_ORIGINS=}" ;;
+    esac
+done < "$ENV_FILE"
+if [ "$current_origins" = "$OLD_FRONTEND_ORIGINS" ]; then
+    ENV_FILE="$ENV_FILE" OLD_FRONTEND_ORIGINS="$OLD_FRONTEND_ORIGINS" \
+        NEW_FRONTEND_ORIGINS="$NEW_FRONTEND_ORIGINS" python3 - <<'PY'
+import os
+from pathlib import Path
+
+path = Path(os.environ["ENV_FILE"])
+old = "ERP_FRONTEND_ORIGINS=" + os.environ["OLD_FRONTEND_ORIGINS"]
+new = "ERP_FRONTEND_ORIGINS=" + os.environ["NEW_FRONTEND_ORIGINS"]
+lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+updated = [new + ("\n" if line.endswith("\n") else "") if line.rstrip("\r\n") == old else line for line in lines]
+if updated != lines:
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text("".join(updated), encoding="utf-8")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+PY
+    printf '[prepare-security] migrated the previous demo frontend origins to the fixed LAN address\n'
+fi
 mkdir -p "$KEY_DIR"
 chmod 700 "$KEY_DIR"
 
@@ -46,4 +73,4 @@ for variable in ERP_SYSTEM_UID ERP_SYSTEM_GID; do
         fi
     fi
 done
-printf '[prepare-security] local keys and demo secret variables are ready; existing values were preserved\n'
+printf '[prepare-security] local keys and demo secret variables are ready; existing secrets were preserved\n'

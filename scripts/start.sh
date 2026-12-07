@@ -216,13 +216,13 @@ done
 
 log "checking published entry points"
 frontend_ports="$(ss -ltn 'sport = :5173')"
-printf '%s\n' "$frontend_ports" | grep -q '192\.168\.1\.2:5173' \
-    || fail "frontend is not bound to 192.168.1.2:5173"
+printf '%s\n' "$frontend_ports" | grep -q '192\.168\.1\.20:5173' \
+    || fail "frontend is not bound to 192.168.1.20:5173"
 printf '%s\n' "$frontend_ports" | grep -q '10\.13\.13\.5:5173' \
     || fail "frontend is not bound to 10.13.13.5:5173"
 gateway_ports="$(ss -ltn 'sport = :8080')"
-printf '%s\n' "$gateway_ports" | grep -q '192\.168\.1\.2:8080' \
-    || fail "gateway is not bound to 192.168.1.2:8080"
+printf '%s\n' "$gateway_ports" | grep -q '192\.168\.1\.20:8080' \
+    || fail "gateway is not bound to 192.168.1.20:8080"
 printf '%s\n' "$gateway_ports" | grep -q '10\.13\.13\.5:8080' \
     || fail "gateway is not bound to 10.13.13.5:8080"
 
@@ -233,8 +233,8 @@ compose ps
 
 cat <<'EOF'
 MotoERP stack is running:
-  frontend   http://192.168.1.2:5173 and http://10.13.13.5:5173
-  gateway    http://192.168.1.2:8080 and http://10.13.13.5:8080
+  frontend   http://192.168.1.20:5173 and http://10.13.13.5:5173
+  gateway    http://192.168.1.20:8080 and http://10.13.13.5:8080
   consoles   Nacos/Seata/Sentinel are loopback-only; use deploy/security/README.md
 Next:
   ./scripts/smoke.sh        permanent infrastructure acceptance smoke

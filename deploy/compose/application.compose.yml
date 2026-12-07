@@ -35,6 +35,8 @@ x-common-env: &common-env
   REDIS_HOST: ${REDIS_HOST:-redis}
   REDIS_PORT: ${REDIS_PORT:-6379}
   REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+  ERP_DEMO_ENABLED: ${ERP_DEMO_ENABLED:-true}
+  ERP_DEMO_OPENING_STOCK_ENABLED: ${ERP_DEMO_OPENING_STOCK_ENABLED:-true}
 
 services:
   erp-gateway:
@@ -48,11 +50,11 @@ services:
       SPRING_APPLICATION_NAME: erp-gateway
       SERVER_PORT: "8080"
       JAVA_OPTS: ${ERP_GATEWAY_JAVA_OPTS:--Xms64m -Xmx160m -XX:MaxMetaspaceSize=96m -XX:MaxDirectMemorySize=48m -XX:ReservedCodeCacheSize=32m -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8 -Duser.timezone=UTC}
-      ERP_CORS_ALLOWED_ORIGINS: ${ERP_FRONTEND_ORIGINS:-http://192.168.1.2:5173,http://10.13.13.5:5173}
+      ERP_CORS_ALLOWED_ORIGINS: ${ERP_FRONTEND_ORIGINS:-http://192.168.1.20:5173,http://10.13.13.5:5173}
     ports:
       - target: 8080
         published: 8080
-        host_ip: 192.168.1.2
+        host_ip: 192.168.1.20
         protocol: tcp
       - target: 8080
         published: 8080
@@ -121,8 +123,8 @@ services:
         condition: service_healthy
       sentinel:
         condition: service_started
-    mem_limit: 320m
-    memswap_limit: 320m
+    mem_limit: 448m
+    memswap_limit: 448m
     cpus: 0.4
     pids_limit: 256
     healthcheck:
@@ -353,7 +355,7 @@ services:
     ports:
       - target: 80
         published: 5173
-        host_ip: 192.168.1.2
+        host_ip: 192.168.1.20
         protocol: tcp
       - target: 80
         published: 5173

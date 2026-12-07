@@ -1,0 +1,190 @@
+import { request } from './http'
+import { compactParams } from './params'
+import { asPage } from './response'
+import type { PageResult } from './types'
+
+export interface SalesOrderLineRecord {
+  id: number
+  lineNo: number
+  itemId: number
+  itemCode: string
+  itemName: string
+  unit: string
+  quantity: number
+  unitPrice: number
+  lineAmount: number
+}
+
+export interface SalesOrderRecord {
+  id: number
+  orderNo: string
+  customerId: number
+  customerCode: string
+  customerName: string
+  opportunityId?: number | null
+  warehouseId: number
+  warehouseCode?: string | null
+  status: string
+  lastError?: string | null
+  totalAmount: number
+  currency: string
+  createdBy: number
+  version: number
+  createdAt?: string
+  updatedAt?: string
+  lines: SalesOrderLineRecord[]
+}
+
+export interface OrderLinePayload {
+  itemId: number
+  quantity: number
+  unitPrice: number
+}
+
+export interface SalesOrderPayload {
+  customerId: number
+  warehouseId: number
+  version?: number
+  lines: OrderLinePayload[]
+}
+
+export interface SalesOrderQuery {
+  page: number
+  size: number
+  keyword?: string
+  status?: string
+  customerId?: number | null
+  sort?: string
+}
+
+export function listSalesOrders(
+  query: SalesOrderQuery,
+): Promise<PageResult<SalesOrderRecord>> {
+  return request<PageResult<SalesOrderRecord> | SalesOrderRecord[]>({
+    url: '/sales/orders',
+    method: 'GET',
+    params: compactParams({
+      page: query.page,
+      size: query.size,
+      keyword: query.keyword,
+      status: query.status,
+      customerId: query.customerId,
+      sort: query.sort,
+    }),
+  }).then((data) => asPage(data, query.page, query.size))
+}
+
+export function getSalesOrder(id: number): Promise<SalesOrderRecord> {
+  return request<SalesOrderRecord>({
+    url: `/sales/orders/${id}`,
+    method: 'GET',
+  })
+}
+
+export function createSalesOrder(
+  payload: SalesOrderPayload,
+  idempotencyKey: string,
+): Promise<SalesOrderRecord> {
+  return request<SalesOrderRecord>(
+    {
+      url: '/sales/orders',
+      method: 'POST',
+      data: payload,
+    },
+    idempotencyKey,
+  )
+}
+
+export function updateSalesOrder(
+  id: number,
+  payload: SalesOrderPayload,
+  idempotencyKey: string,
+): Promise<SalesOrderRecord> {
+  return request<SalesOrderRecord>(
+    {
+      url: `/sales/orders/${id}`,
+      method: 'PUT',
+      data: payload,
+    },
+    idempotencyKey,
+  )
+}
+
+export function confirmSalesOrder(
+  id: number,
+  idempotencyKey: string,
+): Promise<SalesOrderRecord> {
+  return request<SalesOrderRecord>(
+    {
+      url: `/sales/orders/${id}/confirm`,
+      method: 'POST',
+      data: {},
+    },
+    idempotencyKey,
+  )
+}
+
+export function cancelSalesOrder(
+  id: number,
+  idempotencyKey: string,
+): Promise<SalesOrderRecord> {
+  return request<SalesOrderRecord>(
+    {
+      url: `/sales/orders/${id}/cancel`,
+      method: 'POST',
+      data: {},
+    },
+    idempotencyKey,
+  )
+}
+
+export interface DemoFaultState {
+  enabled: boolean
+}
+
+export function getDemoFaultState(): Promise<unknown> {
+  return request<unknown>({
+    url: '/sales/demo/at-failure',
+    method: 'GET',
+  })
+}
+
+export function setDemoFaultState(
+  enabled: boolean,
+  idempotencyKey: string,
+): Promise<unknown> {
+  return request<unknown>(
+    {
+      url: '/sales/demo/at-failure',
+      method: 'POST',
+      data: { enabled },
+    },
+    idempotencyKey,
+  )
+}
+
+export function parseDemoFaultEnabled(data: unknown): boolean | null {
+  if (typeof data === 'boolean') {
+    return data
+  }
+  if (!data || typeof data !== 'object') {
+    return null
+  }
+  const record = data as Record<string, unknown>
+  for (const key of ['enabled', 'atFailureEnabled', 'demoAtFailureEnabled']) {
+    const value = record[key]
+    if (typeof value === 'boolean') {
+      return value
+    }
+    if (typeof value === 'string') {
+      const normalized = value.trim().toLowerCase()
+      if (normalized === 'true') {
+        return true
+      }
+      if (normalized === 'false') {
+        return false
+      }
+    }
+  }
+  return null
+}

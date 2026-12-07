@@ -8,8 +8,8 @@ COMPOSE_FILE="$COMPOSE_DIR/docker-compose.yml"
 ENV_FILE="$COMPOSE_DIR/.env"
 PROJECT="moto-erp"
 TMP_DIR="$(mktemp -d)"
-ADDRESSES=(192.168.1.2 10.13.13.5)
-PRIMARY_ADDRESS=192.168.1.2
+ADDRESSES=(192.168.1.20 10.13.13.5)
+PRIMARY_ADDRESS=192.168.1.20
 SECONDARY_ADDRESS=10.13.13.5
 GATEWAY_PRIMARY="http://$PRIMARY_ADDRESS:8080"
 
@@ -218,7 +218,7 @@ for service in mysql redis nacos seata seata-console rocketmq-nameserver rocketm
 done
 
 host_addresses="$(ip -brief -4 addr show)"
-grep -q '192\.168\.1\.2/' <<<"$host_addresses" || fail "192.168.1.2 is not present on this host"
+grep -q '192\.168\.1\.20/' <<<"$host_addresses" || fail "192.168.1.20 is not present on this host"
 grep -q '10\.13\.13\.5/' <<<"$host_addresses" || fail "10.13.13.5 is not present on this host"
 
 log "checking frontend, Nginx /api/health and gateway readiness on both addresses"
@@ -415,6 +415,7 @@ assert_flyway_success erp_inventory V1__seata_undo_log.sql
 assert_flyway_success erp_inventory V2__inbox_message.sql
 assert_flyway_success erp_inventory V3__inventory_mes_schema.sql
 assert_flyway_success erp_inventory V4__idempotency_resource_index.sql
+assert_flyway_success erp_inventory V5__inventory_stock_reservation_index.sql
 assert_flyway_success erp_accounting V1__accounting_schema.sql
 assert_flyway_success erp_accounting V2__idempotency_resource_index.sql
 for schema in erp_system erp_sales erp_purchase erp_inventory erp_accounting; do
@@ -510,7 +511,8 @@ assert_index_line "$inventory_indexes" erp_inventory inv_warehouse uk_inv_wareho
 assert_index_line "$inventory_indexes" erp_inventory inv_warehouse idx_inv_warehouse_status 1 status
 assert_index_line "$inventory_indexes" erp_inventory inv_stock uk_inv_stock_item_warehouse 0 item_id,warehouse_id
 assert_index_line "$inventory_indexes" erp_inventory inv_stock idx_inv_stock_warehouse 1 warehouse_id
-assert_index_line "$inventory_indexes" erp_inventory inv_stock_reservation uk_inv_reservation_request 0 request_id
+assert_index_line "$inventory_indexes" erp_inventory inv_stock_reservation uk_inv_reservation_request_line 0 request_id,owner_line_id
+assert_no_index "$inventory_indexes" erp_inventory inv_stock_reservation uk_inv_reservation_request
 assert_index_line "$inventory_indexes" erp_inventory inv_stock_reservation uk_inv_reservation_owner 0 owner_type,owner_id,owner_line_id
 assert_index_line "$inventory_indexes" erp_inventory inv_stock_reservation idx_inv_reservation_item 1 item_id
 assert_index_line "$inventory_indexes" erp_inventory inv_stock_reservation idx_inv_reservation_warehouse 1 warehouse_id
@@ -740,6 +742,10 @@ export SMOKE_TMP_DIR="$TMP_DIR"
 export SMOKE_PRIVATE_KEY="$ROOT_DIR/deploy/security/keys/erp-jwt-private.pem"
 export SMOKE_LOGOUT_STATE="$TMP_DIR/logout-state"
 export SMOKE_P2_SUMMARY="$TMP_DIR/p2-summary"
+export SMOKE_P3_SUMMARY="$TMP_DIR/p3-summary"
+export SMOKE_P3_STATE="$TMP_DIR/p3-state"
+export SMOKE_COMPOSE_FILE="$COMPOSE_FILE"
+export SMOKE_PROJECT="$PROJECT"
 
 log "checking real P2 authentication, RBAC, master data, BOM, user/role lifecycle and logout"
 python3 - <<'PY_P2' || fail "P2 API acceptance failed"
@@ -1732,6 +1738,1465 @@ grep -Fq 'HttpStatus.SERVICE_UNAVAILABLE' "$revoked_filter" \
     || fail "revoked-token filter does not return 503 when Redis is unavailable"
 log "  revoked-token filter returns 503 instead of allowing the request when Redis fails"
 
+log "checking real P3 CRM, sales orders, inventory reservations and AC-03 rollback"
+python3 - <<'PY_P3' || fail "P3 API acceptance failed"
+import hashlib
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+
+BASE = os.environ["SMOKE_GATEWAY_URL"].rstrip("/")
+ENV_FILE = os.environ["SMOKE_ENV_FILE"]
+COMPOSE_FILE = os.environ["SMOKE_COMPOSE_FILE"]
+PROJECT = os.environ["SMOKE_PROJECT"]
+TMP_DIR = os.environ["SMOKE_TMP_DIR"]
+SUMMARY = os.environ["SMOKE_P3_SUMMARY"]
+STATE = os.environ["SMOKE_P3_STATE"]
+
+SUFFIX = time.strftime("%Y%m%d%H%M%S", time.gmtime()) + "-" + secrets.token_hex(2)
+ASSERTIONS = 0
+ORDERS_CREATED = 0
+CONTACTS_CREATED = 0
+OPPORTUNITIES_CREATED = 0
+FOLLOW_UPS_CREATED = 0
+TRACE_ID = hashlib.sha256(("SMOKE-P3-TRACE:" + SUFFIX).encode("utf-8")).hexdigest()[:32]
+TRACE_SPAN = hashlib.sha256(("SMOKE-P3-SPAN:" + SUFFIX).encode("utf-8")).hexdigest()[:16]
+TRACE_PARENT = "00-" + TRACE_ID + "-" + TRACE_SPAN + "-01"
+AC03_TRACE_ID = hashlib.sha256(("SMOKE-P3-AC03:" + SUFFIX).encode("utf-8")).hexdigest()[:32]
+AC03_SPAN = hashlib.sha256(("SMOKE-P3-AC03-SPAN:" + SUFFIX).encode("utf-8")).hexdigest()[:16]
+AC03_TRACE_PARENT = "00-" + AC03_TRACE_ID + "-" + AC03_SPAN + "-01"
+SWITCH_ENABLED = False
+ADMIN_TOKEN = None
+
+
+class SmokeFailure(RuntimeError):
+    pass
+
+
+def load_env():
+    values = {}
+    with open(ENV_FILE, encoding="utf-8") as handle:
+        for raw_line in handle:
+            line = raw_line.rstrip("\r\n")
+            if not line or line.lstrip().startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            values[key.strip()] = value
+    return values
+
+
+ENV = load_env()
+
+
+def demo_password(name):
+    key = "ERP_DEMO_" + name.upper() + "_PASSWORD"
+    value = os.environ.get(key) or ENV.get(key)
+    if not value or len(value) < 8 or value.startswith("replace-with"):
+        raise SmokeFailure("missing or invalid local demo password for " + name)
+    return value
+
+
+def check(condition, message):
+    global ASSERTIONS
+    ASSERTIONS += 1
+    if not condition:
+        raise SmokeFailure(message)
+
+
+def check_equal(actual, expected, label):
+    check(actual == expected, label + ": expected " + repr(expected) + ", got " + repr(actual))
+
+
+def check_number(actual, expected, label):
+    try:
+        value = Decimal(str(actual))
+        wanted = Decimal(str(expected))
+    except (InvalidOperation, ValueError):
+        raise SmokeFailure(label + ": amount is not numeric") from None
+    check(value == wanted, label + ": expected " + str(wanted) + ", got " + str(value))
+
+
+def safe_summary(payload):
+    if not isinstance(payload, dict):
+        return ""
+    parts = []
+    if payload.get("code") is not None:
+        parts.append("code=" + str(payload.get("code")))
+    message = payload.get("message")
+    if isinstance(message, str) and message:
+        parts.append("message=" + message[:200].replace("\n", " "))
+    if payload.get("traceId") is not None:
+        parts.append("traceId=" + str(payload.get("traceId")))
+    return (" " + " ".join(parts)) if parts else ""
+
+
+def validate_trace(payload, label, expected_trace):
+    trace = payload.get("traceId")
+    if not isinstance(trace, str) or len(trace) != 32 or any(ch not in "0123456789abcdef" for ch in trace):
+        raise SmokeFailure(label + ": traceId is missing or invalid")
+    if trace == "0" * 32:
+        raise SmokeFailure(label + ": traceId is the invalid all-zero value")
+    if trace != expected_trace:
+        raise SmokeFailure(label + ": traceId does not match the request trace context")
+    return trace
+
+
+OPENER_LOCAL = threading.local()
+
+
+def opener():
+    current = getattr(OPENER_LOCAL, "opener", None)
+    if current is None:
+        current = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        OPENER_LOCAL.opener = current
+    return current
+
+
+def raw_request(method, path, body=None, token=None, idem=None, label=None, traceparent=None):
+    label = label or (method + " " + path)
+    if traceparent is None:
+        trace_id = secrets.token_hex(16)
+        traceparent = "00-" + trace_id + "-" + secrets.token_hex(8) + "-01"
+    else:
+        parts = traceparent.split("-")
+        if len(parts) != 4 or len(parts[1]) != 32:
+            raise SmokeFailure(label + ": invalid test traceparent")
+        trace_id = parts[1]
+    headers = {"Accept": "application/json", "traceparent": traceparent}
+    data = None
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    if idem is not None:
+        headers["Idempotency-Key"] = idem
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
+    try:
+        with opener().open(request, timeout=45) as response:
+            status = response.status
+            raw = response.read()
+    except urllib.error.HTTPError as error:
+        status = error.code
+        raw = error.read()
+    except urllib.error.URLError:
+        raise SmokeFailure(label + ": gateway is unreachable") from None
+    payload = None
+    if raw:
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            payload = None
+    return status, payload, trace_id, label
+
+
+def call(method, path, body=None, token=None, idem=None, expected=(200,), label=None, traceparent=None):
+    status, payload, trace_id, label = raw_request(method, path, body, token, idem, label, traceparent)
+    if status not in expected:
+        raise SmokeFailure(label + ": HTTP " + str(status) + safe_summary(payload))
+    if not isinstance(payload, dict):
+        raise SmokeFailure(label + ": response is not a JSON object")
+    validate_trace(payload, label, trace_id)
+    if payload.get("code") != "OK":
+        raise SmokeFailure(label + ": code=" + repr(payload.get("code")) + safe_summary(payload))
+    return payload.get("data")
+
+
+def expect_error(method, path, statuses, codes, body=None, token=None, idem=None, label=None):
+    if isinstance(statuses, int):
+        statuses = (statuses,)
+    if isinstance(codes, str):
+        codes = (codes,)
+    status, payload, trace_id, label = raw_request(method, path, body, token, idem, label)
+    if status not in statuses:
+        raise SmokeFailure(label + ": HTTP " + str(status) + ", expected " + str(statuses) + safe_summary(payload))
+    if not isinstance(payload, dict):
+        raise SmokeFailure(label + ": response is not a JSON error envelope")
+    validate_trace(payload, label, trace_id)
+    if payload.get("code") not in codes:
+        raise SmokeFailure(label + ": code=" + repr(payload.get("code")) + ", expected one of " +
+                           repr(codes) + safe_summary(payload))
+    if payload.get("data") is not None:
+        raise SmokeFailure(label + ": error response unexpectedly contains data")
+    return payload
+
+
+def post_idem(path, body, token, key, label):
+    status, payload, trace_id, label = raw_request("POST", path, body, token=token, idem=key, label=label)
+    if status not in (200, 201):
+        raise SmokeFailure(label + ": HTTP " + str(status) + safe_summary(payload))
+    if not isinstance(payload, dict):
+        raise SmokeFailure(label + ": response is not a JSON object")
+    validate_trace(payload, label, trace_id)
+    if payload.get("code") != "OK":
+        raise SmokeFailure(label + ": code=" + repr(payload.get("code")) + safe_summary(payload))
+    return payload.get("data"), status
+
+
+def login(name):
+    data = call("POST", "/api/auth/login", {"username": name, "password": demo_password(name)},
+                label="login " + name)
+    if not isinstance(data, dict):
+        raise SmokeFailure("login " + name + ": response data is missing")
+    token = data.get("accessToken")
+    if not isinstance(token, str) or token.count(".") != 2:
+        raise SmokeFailure("login " + name + ": no usable access token was returned")
+    profile = data.get("user")
+    if not isinstance(profile, dict) or profile.get("username") != name:
+        raise SmokeFailure("login " + name + ": profile does not match the account")
+    return token, profile
+
+
+def flatten_nodes(nodes):
+    result = []
+    stack = list(nodes or [])
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, dict):
+            continue
+        result.append(node)
+        stack.extend(node.get("children") or [])
+    return result
+
+
+def node_codes(nodes):
+    return {node.get("code") for node in flatten_nodes(nodes) if node.get("code")}
+
+
+def page_data(path, token, params, label):
+    query = urllib.parse.urlencode(params, doseq=True)
+    data = call("GET", path + ("?" + query if query else ""), token=token, label=label)
+    if not isinstance(data, dict) or not isinstance(data.get("content"), list):
+        raise SmokeFailure(label + ": PageResult.content is missing")
+    return data
+
+
+def all_records(path, token, params, label, max_pages=50):
+    records = []
+    page = 1
+    total = None
+    while page <= max_pages:
+        current = dict(params)
+        current["page"] = page
+        current["size"] = 100
+        data = page_data(path, token, current, label + " page " + str(page))
+        batch = data["content"]
+        records.extend(batch)
+        total = data.get("total")
+        if not batch or (isinstance(total, int) and len(records) >= total):
+            return records
+        page += 1
+    raise SmokeFailure(label + ": pagination exceeded " + str(max_pages) + " pages")
+
+
+def find_by_code(path, token, code, label):
+    params = {"page": 1, "size": 100, "keyword": code, "sort": "code,asc"}
+    data = page_data(path, token, params, label)
+    exact = [item for item in data["content"] if item.get("code") == code]
+    if len(exact) > 1:
+        raise SmokeFailure(label + ": duplicate business code " + code)
+    return exact[0] if exact else None
+
+
+def require_master(path, token, code, label):
+    found = find_by_code(path, token, code, label)
+    if found is None:
+        raise SmokeFailure(label + ": " + code + " is missing; run scripts/init-demo.sh first")
+    return found
+
+
+def ensure_customer(code, name, token):
+    existing = find_by_code("/api/crm/customers", token, code, "find customer " + code)
+    if existing is not None:
+        return existing
+    body = {"code": code, "name": name, "phone": "021-55553001",
+            "email": "smoke.p3@example.invalid", "address": "P3 冒烟地址", "status": "ACTIVE"}
+    data, status = post_idem("/api/crm/customers", body, token,
+                             "SMOKE-P3-CUSTOMER-" + code + "-CREATE", "create customer " + code)
+    check_equal(status, 201, "create customer " + code + " status")
+    return data
+
+
+def ensure_disabled_item(code, token):
+    existing = find_by_code("/api/inventory/items", token, code, "find disabled item " + code)
+    if existing is not None:
+        if existing.get("status") == "DISABLED":
+            return existing
+        body = {"code": existing["code"], "name": existing["name"], "itemType": existing["itemType"],
+                "unit": existing["unit"], "status": "DISABLED", "version": existing["version"]}
+        return call("PUT", "/api/inventory/items/" + str(existing["id"]), body, token=token,
+                    label="disable item " + code)
+    body = {"code": code, "name": "SMOKE P3 已停用产品", "itemType": "RAW_MATERIAL",
+            "unit": "PCS", "status": "ACTIVE"}
+    data, status = post_idem("/api/inventory/items", body, token,
+                             "SMOKE-P3-ITEM-" + code + "-CREATE", "create disabled item " + code)
+    check_equal(status, 201, "create disabled item " + code + " status")
+    update = {"code": data["code"], "name": data["name"], "itemType": data["itemType"],
+              "unit": data["unit"], "status": "DISABLED", "version": data["version"]}
+    return call("PUT", "/api/inventory/items/" + str(data["id"]), update, token=token,
+                label="disable item " + code)
+
+
+def ensure_disabled_warehouse(code, token):
+    existing = find_by_code("/api/inventory/warehouses", token, code, "find disabled warehouse " + code)
+    if existing is not None:
+        if existing.get("status") == "DISABLED":
+            return existing
+        body = {"code": existing["code"], "name": existing["name"], "location": existing.get("location"),
+                "status": "DISABLED", "version": existing["version"]}
+        return call("PUT", "/api/inventory/warehouses/" + str(existing["id"]), body, token=token,
+                    label="disable warehouse " + code)
+    body = {"code": code, "name": "SMOKE P3 已停用仓库", "location": "P3 停用库区", "status": "ACTIVE"}
+    data, status = post_idem("/api/inventory/warehouses", body, token,
+                             "SMOKE-P3-WH-" + code + "-CREATE", "create disabled warehouse " + code)
+    check_equal(status, 201, "create disabled warehouse " + code + " status")
+    update = {"code": data["code"], "name": data["name"], "location": data.get("location"),
+              "status": "DISABLED", "version": data["version"]}
+    return call("PUT", "/api/inventory/warehouses/" + str(data["id"]), update, token=token,
+                label="disable warehouse " + code)
+
+
+def decimal_value(value, label):
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        raise SmokeFailure(label + ": value is not numeric") from None
+
+
+def stock_for(item_id, warehouse_id, token, validate=True):
+    params = {"itemId": item_id, "warehouseId": warehouse_id, "page": 1, "size": 100, "sort": "id,asc"}
+    data = page_data("/api/inventory/stocks", token, params, "read stock item=" + str(item_id) +
+                     " warehouse=" + str(warehouse_id))
+    exact = [row for row in data["content"]
+             if row.get("itemId") == item_id and row.get("warehouseId") == warehouse_id]
+    if len(exact) != 1:
+        raise SmokeFailure("stock item=" + str(item_id) + " warehouse=" + str(warehouse_id) +
+                           ": expected exactly one stock row, found " + str(len(exact)) +
+                           "; ensure erp-inventory-mes started with ERP_DEMO_OPENING_STOCK_ENABLED=true "
+                           "after the demo warehouse and items exist")
+    row = exact[0]
+    on_hand = decimal_value(row.get("onHandQty"), "stock onHand")
+    reserved = decimal_value(row.get("reservedQty"), "stock reserved")
+    available = decimal_value(row.get("availableQty"), "stock available")
+    if validate:
+        check(on_hand >= 0, "stock onHand must be non-negative for item " + str(item_id))
+        check(reserved >= 0, "stock reserved must be non-negative for item " + str(item_id))
+        check(on_hand - reserved >= 0, "stock available must be non-negative for item " + str(item_id))
+        check_equal(available, on_hand - reserved, "stock available formula for item " + str(item_id))
+    return row, on_hand, reserved
+
+
+def stock_snapshot(item_id, warehouse_id, token, validate=True):
+    row, on_hand, reserved = stock_for(item_id, warehouse_id, token, validate=validate)
+    return {"row": row, "onHand": on_hand, "reserved": reserved, "version": row.get("version")}
+
+
+def check_stock_snapshot(before, item_id, warehouse_id, token, label,
+                         on_hand_delta=Decimal("0"), reserved_delta=Decimal("0"),
+                         version_unchanged=False):
+    after = stock_snapshot(item_id, warehouse_id, token)
+    check_equal(after["onHand"], before["onHand"] + on_hand_delta,
+                label + ": onHand for item " + str(item_id))
+    check_equal(after["reserved"], before["reserved"] + reserved_delta,
+                label + ": reserved for item " + str(item_id))
+    if version_unchanged:
+        check_equal(after["version"], before["version"], label + ": stock version for item " + str(item_id))
+    return after
+
+
+def reservations_for(request_id, token, status=None):
+    params = {"requestId": request_id, "page": 1, "size": 100, "sort": "createdAt,asc"}
+    if status:
+        params["status"] = status
+    return all_records("/api/inventory/reservations", token, params, "list reservations " + request_id)
+
+
+def ledgers_for(request_id, token, movement_type=None):
+    params = {"requestId": request_id, "page": 1, "size": 100, "sort": "lineNo,asc"}
+    if movement_type:
+        params["movementType"] = movement_type
+    return all_records("/api/inventory/ledgers", token, params, "list ledgers " + request_id)
+
+
+def order_line(item_id, quantity, unit_price):
+    return {"itemId": item_id, "quantity": str(quantity), "unitPrice": str(unit_price)}
+
+
+def order_body(customer_id, warehouse_id, lines, version=None):
+    body = {"customerId": customer_id, "warehouseId": warehouse_id, "lines": lines}
+    if version is not None:
+        body["version"] = version
+    return body
+
+
+def create_order(token, body, key, label):
+    global ORDERS_CREATED
+    data, status = post_idem("/api/sales/orders", body, token, key, label)
+    check_equal(status, 201, label + " first create status")
+    if not isinstance(data, dict) or not isinstance(data.get("id"), int):
+        raise SmokeFailure(label + ": no order id was returned")
+    check_equal(data.get("status"), "DRAFT", label + ": new order status")
+    ORDERS_CREATED += 1
+    return data
+
+
+def get_order(order_id, token, label="read order " + str(0)):
+    return call("GET", "/api/sales/orders/" + str(order_id), token=token, label=label)
+
+
+def order_action(order_id, action, token, key, body=None, traceparent=None, label=None):
+    return call("POST", "/api/sales/orders/" + str(order_id) + "/" + action,
+                {} if body is None else body, token=token, idem=key, label=label or (action + " order " + str(order_id)),
+                traceparent=traceparent)
+
+
+def order_action_error(order_id, action, token, key, statuses, codes, body=None, label=None):
+    return expect_error("POST", "/api/sales/orders/" + str(order_id) + "/" + action,
+                        statuses, codes, body={} if body is None else body, token=token, idem=key,
+                        label=label or (action + " order " + str(order_id)))
+
+
+def compose(args):
+    command = ["docker", "compose", "--env-file", ENV_FILE, "-p", PROJECT, "-f", COMPOSE_FILE] + list(args)
+    return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def db_query(sql):
+    result = compose(["exec", "-T", "mysql", "sh", "-c",
+                      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=socket -uroot -N -B -e "$1"',
+                      "sh", sql])
+    if result.returncode != 0:
+        raise SmokeFailure("database query failed: " + result.stderr.strip()[:300])
+    return result.stdout.strip()
+
+
+def db_int(sql):
+    value = db_query(sql)
+    if not value:
+        return 0
+    try:
+        return int(value.splitlines()[0])
+    except ValueError:
+        raise SmokeFailure("database query did not return an integer") from None
+
+
+def sql_text(value):
+    return value.replace("'", "''")
+
+
+def db_order_state(order_id):
+    row = db_query("SELECT status, version FROM erp_sales.sales_order WHERE id=" + str(order_id))
+    if not row:
+        raise SmokeFailure("sales order " + str(order_id) + " does not exist in erp_sales")
+    parts = row.split("\t")
+    if len(parts) != 2:
+        raise SmokeFailure("could not read the sales order state from erp_sales")
+    return parts[0], int(parts[1])
+
+
+def outbox_references(schema, order_id, order_no):
+    return db_int("SELECT COUNT(*) FROM " + schema + ".outbox_event WHERE aggregate_id='"
+                  + str(order_id) + "' OR payload LIKE '%" + sql_text(order_no) + "%'")
+
+
+def undo_rows(schema, xid):
+    return db_int("SELECT COUNT(*) FROM " + schema + ".undo_log WHERE xid='" + sql_text(xid) + "'")
+
+
+def service_logs(service):
+    result = compose(["logs", "--no-color", service])
+    if result.returncode != 0:
+        raise SmokeFailure("could not read logs for " + service)
+    return (result.stdout or "") + (result.stderr or "")
+
+
+def wait_until(predicate, label, timeout=90):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(1)
+    raise SmokeFailure(label + " did not settle within " + str(timeout) + " seconds")
+
+
+def wait_for_log(service, needle, label, timeout=90):
+    return wait_until(lambda: needle in service_logs(service), label, timeout)
+
+
+def assert_reservation_rows(order_id, request_id, token, expected_status, expected_lines):
+    rows = reservations_for(request_id, token, status=expected_status)
+    check_equal(len(rows), len(expected_lines), "reservations " + request_id + " count")
+    by_item = {}
+    for row in rows:
+        check_equal(row.get("ownerType"), "SALES_ORDER", "reservation ownerType " + request_id)
+        check_equal(row.get("ownerId"), order_id, "reservation ownerId " + request_id)
+        check_equal(row.get("status"), expected_status, "reservation status " + request_id)
+        by_item[row.get("itemId")] = row
+    for item_id, quantity in expected_lines.items():
+        row = by_item.get(item_id)
+        check(row is not None, "reservation " + request_id + " is missing item " + str(item_id))
+        check_number(row.get("quantity"), quantity, "reservation quantity for item " + str(item_id))
+    return rows
+
+
+def assert_ledger_rows(request_id, token, movement_type, expected_lines):
+    rows = ledgers_for(request_id, token, movement_type)
+    check_equal(len(rows), len(expected_lines), movement_type + " " + request_id + " count")
+    by_item = {}
+    for row in rows:
+        check_equal(row.get("movementType"), movement_type, "ledger movementType " + request_id)
+        check_equal(row.get("bizType"), "SALES_ORDER", "ledger bizType " + request_id)
+        by_item[row.get("itemId")] = row
+    for item_id, (on_hand_delta, reserved_delta) in expected_lines.items():
+        row = by_item.get(item_id)
+        check(row is not None, movement_type + " " + request_id + " is missing item " + str(item_id))
+        check_number(row.get("onHandDelta"), on_hand_delta, "ledger onHandDelta for item " + str(item_id))
+        check_number(row.get("reservedDelta"), reserved_delta, "ledger reservedDelta for item " + str(item_id))
+    return rows
+
+
+def run():
+    global CONTACTS_CREATED, FOLLOW_UPS_CREATED, OPPORTUNITIES_CREATED, SWITCH_ENABLED, ADMIN_TOKEN
+    admin_token, admin_profile = login("admin")
+    ADMIN_TOKEN = admin_token
+    tokens = {"admin": admin_token}
+    profiles = {"admin": admin_profile}
+    for name in ("sales", "purchase", "warehouse", "production", "finance"):
+        tokens[name], profiles[name] = login(name)
+    sales_token = tokens["sales"]
+    sales_user_id = profiles["sales"]["id"]
+    admin_auth = set(profiles["admin"].get("authorities") or [])
+    check("demo:fault:write" in admin_auth, "ADMIN profile is missing demo:fault:write")
+    check("sales:order:write" in admin_auth, "ADMIN profile is missing sales:order:write")
+
+    sales_auth = set(profiles["sales"].get("authorities") or [])
+    sales_menus = node_codes(profiles["sales"].get("menus"))
+    for code in ("crm:contact:read", "crm:contact:write", "crm:opportunity:read", "crm:opportunity:write",
+                 "crm:follow-up:read", "crm:follow-up:write", "sales:order:read", "sales:order:write",
+                 "inventory:stock:read"):
+        check(code in sales_auth, "SALES profile is missing " + code)
+    for code in ("crm:contact:menu", "crm:opportunity:menu", "crm:follow-up:menu",
+                 "sales:order:menu", "inventory:stock:menu"):
+        check(code in sales_menus, "SALES profile is missing menu " + code)
+    for name, forbidden in (("purchase", "sales:order:write"), ("finance", "sales:order:write"),
+                            ("warehouse", "sales:order:write"), ("production", "sales:order:write")):
+        check(forbidden not in set(profiles[name].get("authorities") or []),
+              name + " must not have " + forbidden)
+        check("demo:fault:write" not in set(profiles[name].get("authorities") or []),
+              name + " must not have demo:fault:write")
+    for name in ("purchase", "warehouse", "production"):
+        check("inventory:stock:read" in set(profiles[name].get("authorities") or []),
+              name + " must be able to read inventory")
+    check("inventory:stock:read" not in set(profiles["finance"].get("authorities") or []),
+          "FINANCE must not read inventory stocks")
+
+    for path, label in (("/api/inventory/stocks?page=1&size=1", "purchase stock read"),
+                        ("/api/inventory/stocks?page=1&size=1", "warehouse stock read"),
+                        ("/api/inventory/stocks?page=1&size=1", "production stock read")):
+        account = {"purchase stock read": "purchase", "warehouse stock read": "warehouse",
+                   "production stock read": "production"}[label]
+        call("GET", path, token=tokens[account], label=label)
+    expect_error("GET", "/api/inventory/stocks?page=1&size=1", 403, "AUTH_FORBIDDEN",
+                 token=tokens["finance"], label="finance must not read stocks")
+
+    permission_tree = call("GET", "/api/system/permissions/tree", token=admin_token,
+                           label="P3 permission tree")
+    tree_codes = node_codes(permission_tree)
+    for code in ("crm:contact:menu", "crm:contact:read", "crm:contact:write",
+                 "crm:opportunity:menu", "crm:opportunity:read", "crm:opportunity:write",
+                 "crm:follow-up:menu", "crm:follow-up:read", "crm:follow-up:write",
+                 "sales:order:menu", "sales:order:read", "sales:order:write",
+                 "inventory:stock:menu", "inventory:stock:read", "demo:fault:write"):
+        check(code in tree_codes, "permission tree is missing " + code)
+
+    demo_value = call("GET", "/api/sales/demo/at-failure", token=admin_token,
+                      label="read AT failure switch")
+    if demo_value.get("enabled") is True:
+        print("[smoke-p3] WARN: AT failure switch was left enabled by a previous run; resetting it")
+        reset_switch = call("POST", "/api/sales/demo/at-failure", {"enabled": False}, token=admin_token,
+                            label="reset leftover AT failure switch")
+        if reset_switch.get("enabled") is True:
+            SWITCH_ENABLED = True
+        demo_value = call("GET", "/api/sales/demo/at-failure", token=admin_token,
+                          label="re-read reset AT failure switch")
+    check_equal(demo_value.get("enabled"), False, "AT failure switch must start disabled")
+    expect_error("GET", "/api/sales/demo/at-failure", 403, "AUTH_FORBIDDEN", token=sales_token,
+                 label="SALES must not read the AT failure switch")
+    expect_error("POST", "/api/sales/demo/at-failure", 403, "AUTH_FORBIDDEN",
+                 body={"enabled": True}, token=sales_token, label="SALES must not enable the AT failure switch")
+
+    blocked_order = order_body(1, 1, [order_line(1, 1, 1)])
+    for name in ("purchase", "warehouse", "production"):
+        expect_error("POST", "/api/sales/orders", 403, "AUTH_FORBIDDEN", body=blocked_order,
+                     token=tokens[name], idem="SMOKE-P3-DENY-" + name.upper() + "-" + SUFFIX,
+                     label=name + " must not create sales orders")
+    expect_error("POST", "/api/sales/orders", 403, "AUTH_FORBIDDEN", body=blocked_order,
+                 token=tokens["finance"], idem="SMOKE-P3-DENY-FINANCE-" + SUFFIX,
+                 label="finance must not create sales orders")
+
+    customer = require_master("/api/crm/customers", admin_token, "CU-001", "demo customer")
+    second_customer = ensure_customer("SMOKE-P3-CUST-002", "SMOKE P3 第二客户", sales_token)
+    warehouse_1 = require_master("/api/inventory/warehouses", sales_token, "WH-001", "demo warehouse WH-001")
+    warehouse_2 = require_master("/api/inventory/warehouses", sales_token, "WH-002", "demo warehouse WH-002")
+    item_mat_1 = require_master("/api/inventory/items", sales_token, "MAT-001", "demo item MAT-001")
+    item_mat_2 = require_master("/api/inventory/items", sales_token, "MAT-002", "demo item MAT-002")
+    item_fg = require_master("/api/inventory/items", sales_token, "FG-001", "demo item FG-001")
+    customer_id = customer["id"]
+    expect_error("POST", "/api/crm/customers/" + str(customer_id) + "/contacts", 403, "AUTH_FORBIDDEN",
+                 body={"name": "SMOKE P3 财务越权联系人", "isPrimary": False},
+                 token=tokens["finance"], idem="SMOKE-P3-DENY-FINANCE-CONTACT-" + SUFFIX,
+                 label="finance must not write CRM contacts")
+    expect_error("POST", "/api/crm/opportunities", 403, "AUTH_FORBIDDEN",
+                 body={"code": "SMOKE-P3-DENY-OPP", "customerId": customer_id,
+                       "name": "SMOKE P3 采购越权商机", "expectedAmount": "1.00"},
+                 token=tokens["purchase"], idem="SMOKE-P3-DENY-PURCHASE-OPP-" + SUFFIX,
+                 label="purchase must not write CRM opportunities")
+    warehouse_1_id = warehouse_1["id"]
+    warehouse_2_id = warehouse_2["id"]
+    mat_1_id = item_mat_1["id"]
+    mat_2_id = item_mat_2["id"]
+    fg_id = item_fg["id"]
+    check_equal(customer.get("status"), "ACTIVE", "demo customer CU-001 must be ACTIVE")
+    for label, record in (("WH-001", warehouse_1), ("WH-002", warehouse_2),
+                          ("MAT-001", item_mat_1), ("MAT-002", item_mat_2), ("FG-001", item_fg)):
+        check_equal(record.get("status"), "ACTIVE", "demo master data " + label + " must be ACTIVE")
+
+    base_stocks = {}
+    for item, warehouse in ((item_mat_1, warehouse_1), (item_mat_2, warehouse_1), (item_fg, warehouse_1),
+                            (item_mat_1, warehouse_2), (item_mat_2, warehouse_2), (item_fg, warehouse_2)):
+        key = (item["id"], warehouse["id"])
+        base_stocks[key] = stock_snapshot(item["id"], warehouse["id"], sales_token)
+    for item_code, warehouse_code, expected in (("MAT-001", "WH-001", "100"),
+                                                ("MAT-002", "WH-001", "100"),
+                                                ("FG-001", "WH-001", "20"),
+                                                ("MAT-001", "WH-002", "10"),
+                                                ("MAT-002", "WH-002", "10"),
+                                                ("FG-001", "WH-002", "10")):
+        row = next(item for item in (item_mat_1, item_mat_2, item_fg) if item["code"] == item_code)
+        house = warehouse_1 if warehouse_code == "WH-001" else warehouse_2
+        snapshot = base_stocks[(row["id"], house["id"])]
+        check(snapshot["onHand"] >= Decimal(expected),
+              warehouse_code + " " + item_code + ": onHand is below the fixed opening quantity " + expected)
+        opening = all_records("/api/inventory/ledgers", sales_token,
+                              {"requestId": "DEMO-OPENING:" + warehouse_code,
+                               "movementType": "OPENING_BALANCE", "sort": "lineNo,asc"},
+                              "opening ledgers " + warehouse_code)
+        check_equal(len(opening), 3, "opening ledger count for " + warehouse_code)
+        match = [entry for entry in opening if entry.get("itemId") == row["id"]]
+        check_equal(len(match), 1, "opening ledger for " + warehouse_code + " " + item_code)
+        check_number(match[0].get("onHandDelta"), expected,
+                     "opening quantity for " + warehouse_code + " " + item_code)
+        check_number(match[0].get("reservedDelta"), 0,
+                     "opening reserved delta for " + warehouse_code + " " + item_code)
+        check_equal(match[0].get("bizType"), "OPENING_BALANCE",
+                    "opening ledger bizType for " + warehouse_code + " " + item_code)
+        history = all_records("/api/inventory/ledgers", sales_token,
+                              {"itemId": row["id"], "warehouseId": house["id"], "sort": "id,asc"},
+                              "stock ledger history " + warehouse_code + " " + item_code)
+        on_hand_sum = sum((decimal_value(entry.get("onHandDelta"), "ledger delta") for entry in history),
+                          Decimal("0"))
+        reserved_sum = sum((decimal_value(entry.get("reservedDelta"), "ledger delta") for entry in history),
+                           Decimal("0"))
+        check_equal(on_hand_sum, snapshot["onHand"],
+                    "ledger onHand sum for " + warehouse_code + " " + item_code)
+        check_equal(reserved_sum, snapshot["reserved"],
+                    "ledger reserved sum for " + warehouse_code + " " + item_code)
+        active_reservations = all_records("/api/inventory/reservations", sales_token,
+                                          {"itemId": row["id"], "warehouseId": house["id"],
+                                           "status": "RESERVED", "sort": "createdAt,asc"},
+                                          "reserved rows " + warehouse_code + " " + item_code)
+        reserved_quantity = sum((decimal_value(entry.get("quantity"), "reservation quantity")
+                                 for entry in active_reservations), Decimal("0"))
+        check_equal(reserved_quantity, snapshot["reserved"],
+                    "reservation sum for " + warehouse_code + " " + item_code)
+
+    summary = call("GET", "/api/inventory/stocks/summary", token=sales_token,
+                   label="inventory stock summary")
+    all_stocks = all_records("/api/inventory/stocks", sales_token, {"sort": "id,asc"},
+                             "all stocks")
+    total_on_hand = sum((decimal_value(row.get("onHandQty"), "stock onHand") for row in all_stocks),
+                        Decimal("0"))
+    total_reserved = sum((decimal_value(row.get("reservedQty"), "stock reserved") for row in all_stocks),
+                         Decimal("0"))
+    check_number(summary.get("onHandQty"), total_on_hand, "stock summary onHand")
+    check_number(summary.get("reservedQty"), total_reserved, "stock summary reserved")
+    check_number(summary.get("availableQty"), total_on_hand - total_reserved, "stock summary available")
+    for row, on_hand, reserved in ((row, decimal_value(row.get("onHandQty"), "stock onHand"),
+                                    decimal_value(row.get("reservedQty"), "stock reserved"))
+                                   for row in all_stocks):
+        check(on_hand - reserved >= 0, "stock available must not be negative for item " + str(row.get("itemId")))
+    pair_summary = call("GET", "/api/inventory/stocks/summary?itemId=" + str(mat_1_id) +
+                        "&warehouseId=" + str(warehouse_1_id), token=sales_token,
+                        label="warehouse stock summary")
+    check_number(pair_summary.get("onHandQty"), base_stocks[(mat_1_id, warehouse_1_id)]["onHand"],
+                 "warehouse summary onHand")
+
+    for path, label in (("/api/inventory/stocks", "POST stocks"), ("/api/inventory/stocks/" + str(
+            base_stocks[(mat_1_id, warehouse_1_id)]["row"]["id"]), "PUT stock"),
+                        ("/api/inventory/stocks/adjust", "POST stocks adjust")):
+        method = "POST" if label.startswith("POST") else "PUT"
+        status, payload, trace_id, label = raw_request(method, path, {}, token=admin_token, label=label)
+        check(status in (404, 405), label + ": inventory must not expose a public stock write, got HTTP " + str(status))
+        if isinstance(payload, dict) and payload.get("traceId") is not None:
+            validate_trace(payload, label, trace_id)
+    status, payload, trace_id, label = raw_request("DELETE", "/api/inventory/stocks/" +
+                                                   str(base_stocks[(mat_1_id, warehouse_1_id)]["row"]["id"]),
+                                                   token=admin_token, label="DELETE stock")
+    check(status in (404, 405), "DELETE stock: inventory must not expose a public stock write")
+    if isinstance(payload, dict) and payload.get("traceId") is not None:
+        validate_trace(payload, label, trace_id)
+    for key, snapshot in base_stocks.items():
+        check_stock_snapshot(snapshot, key[0], key[1], sales_token, "public stock write probe",
+                             version_unchanged=True)
+
+    secondary_name = "SMOKE-P3-CONTACT-SECONDARY"
+    secondary_key = "SMOKE-P3-CONTACT-SECONDARY-CREATE"
+    secondary_body = {"name": secondary_name, "phone": "021-55554001",
+                      "email": "smoke.p3.secondary@example.invalid", "position": "助理", "isPrimary": False}
+    secondary, secondary_status = post_idem("/api/crm/customers/" + str(customer_id) + "/contacts",
+                                            secondary_body, sales_token, secondary_key,
+                                            "create secondary contact")
+    CONTACTS_CREATED += 1
+    check(secondary_status in (200, 201), "secondary contact status")
+    replay, replay_status = post_idem("/api/crm/customers/" + str(customer_id) + "/contacts",
+                                      secondary_body, sales_token, secondary_key,
+                                      "replay secondary contact")
+    check_equal(replay_status, 200, "secondary contact replay status")
+    check_equal(replay.get("id"), secondary.get("id"), "secondary contact replay id")
+    expect_error("POST", "/api/crm/customers/" + str(customer_id) + "/contacts", 409,
+                 "IDEMPOTENCY_CONFLICT", body=dict(secondary_body, name=secondary_name + "-冲突"),
+                 token=sales_token, idem=secondary_key, label="secondary contact same key different body")
+
+    primary_a_name = "SMOKE-P3-CONTACT-PRIMARY-A-" + SUFFIX
+    primary_a_key = "SMOKE-P3-CONTACT-PRIMARY-A-" + SUFFIX
+    primary_a_body = {"name": primary_a_name, "phone": "021-55554002",
+                      "email": "smoke.p3.primary.a@example.invalid", "position": "经理", "isPrimary": True}
+    primary_a, primary_a_status = post_idem("/api/crm/customers/" + str(customer_id) + "/contacts",
+                                            primary_a_body, sales_token, primary_a_key,
+                                            "create first primary contact")
+    CONTACTS_CREATED += 1
+    check_equal(primary_a_status, 201, "first primary contact status")
+    primary_b_name = "SMOKE-P3-CONTACT-PRIMARY-B-" + SUFFIX
+    primary_b_key = "SMOKE-P3-CONTACT-PRIMARY-B-" + SUFFIX
+    primary_b_body = {"name": primary_b_name, "phone": "021-55554003",
+                      "email": "smoke.p3.primary.b@example.invalid", "position": "总监", "isPrimary": True}
+    primary_b, primary_b_status = post_idem("/api/crm/customers/" + str(customer_id) + "/contacts",
+                                            primary_b_body, sales_token, primary_b_key,
+                                            "create second primary contact")
+    CONTACTS_CREATED += 1
+    check_equal(primary_b_status, 201, "second primary contact status")
+    replay_b, replay_b_status = post_idem("/api/crm/customers/" + str(customer_id) + "/contacts",
+                                          primary_b_body, sales_token, primary_b_key,
+                                          "replay second primary contact")
+    check_equal(replay_b_status, 200, "second primary contact replay status")
+    check_equal(replay_b.get("id"), primary_b.get("id"), "second primary contact replay id")
+    contacts = all_records("/api/crm/customers/" + str(customer_id) + "/contacts", sales_token,
+                           {"sort": "createdAt,desc"}, "list customer contacts")
+    by_id = {row.get("id"): row for row in contacts}
+    check(primary_a["id"] in by_id, "first primary contact is missing from the contact list")
+    check(primary_b["id"] in by_id, "second primary contact is missing from the contact list")
+    check_equal(by_id[primary_a["id"]].get("isPrimary"), False,
+                "first primary contact must be cleared when the second primary is created")
+    check_equal(by_id[primary_b["id"]].get("isPrimary"), True,
+                "second primary contact must remain primary")
+    primary_count = db_int("SELECT COUNT(*) FROM erp_sales.crm_contact WHERE customer_id="
+                           + str(customer_id) + " AND is_primary=1")
+    check_equal(primary_count, 1, "customer must have at most one primary contact")
+
+    win_code = "SMOKE-P3-OPP-WIN"
+    lost_code = "SMOKE-P3-OPP-LOST"
+    convert_code = "SMOKE-P3-OPP-CONVERT"
+
+    def ensure_opportunity(code, name, amount, key_prefix):
+        global OPPORTUNITIES_CREATED
+        existing = find_by_code("/api/crm/opportunities", sales_token, code, "find opportunity " + code)
+        if existing is not None:
+            check_equal(existing.get("customerId"), customer_id, "opportunity " + code + " customer")
+            return existing
+        body = {"code": code, "customerId": customer_id, "name": name,
+                "expectedAmount": amount}
+        data, status = post_idem("/api/crm/opportunities", body, sales_token,
+                                 "SMOKE-P3-OPP-" + key_prefix + "-CREATE", "create opportunity " + code)
+        check_equal(status, 201, "create opportunity " + code + " status")
+        OPPORTUNITIES_CREATED += 1
+        return data
+
+    win = ensure_opportunity(win_code, "SMOKE P3 赢单商机", "1200.00", "WIN")
+    lost = ensure_opportunity(lost_code, "SMOKE P3 输单商机", "800.00", "LOST")
+    convert = ensure_opportunity(convert_code, "SMOKE P3 转单商机", "1600.00", "CONVERT")
+
+    if win.get("status") == "OPEN":
+        win = call("POST", "/api/crm/opportunities/" + str(win["id"]) + "/win", {},
+                   token=sales_token, idem="SMOKE-P3-OPP-WIN-ACTION-" + SUFFIX,
+                   label="win opportunity " + win_code)
+    check_equal(win.get("status"), "WON", "win opportunity status")
+    win_order_count = db_int("SELECT COUNT(*) FROM erp_sales.sales_order WHERE opportunity_id="
+                             + str(win["id"]))
+    check_equal(win_order_count, 0, "win must not create a sales order")
+    expect_error("POST", "/api/crm/opportunities/" + str(win["id"]) + "/lose", 409,
+                 ("CRM_OPPORTUNITY_STATE_CONFLICT", "COMMON_STATE_CONFLICT"), body={},
+                 token=sales_token, idem="SMOKE-P3-OPP-WIN-LOSE-" + SUFFIX,
+                 label="only OPEN opportunities can be lost")
+    expect_error("POST", "/api/crm/opportunities/" + str(win["id"]) + "/win", 409,
+                 ("CRM_OPPORTUNITY_STATE_CONFLICT", "COMMON_STATE_CONFLICT"), body={},
+                 token=sales_token, idem="SMOKE-P3-OPP-WIN-AGAIN-" + SUFFIX,
+                 label="only OPEN opportunities can be won")
+
+    if lost.get("status") == "OPEN":
+        lost = call("POST", "/api/crm/opportunities/" + str(lost["id"]) + "/lose", {},
+                    token=sales_token, idem="SMOKE-P3-OPP-LOST-ACTION-" + SUFFIX,
+                    label="lose opportunity " + lost_code)
+    check_equal(lost.get("status"), "LOST", "lose opportunity status")
+    check_equal(db_int("SELECT COUNT(*) FROM erp_sales.sales_order WHERE opportunity_id="
+                       + str(lost["id"])), 0, "a LOST opportunity must not have a sales order")
+    expect_error("POST", "/api/crm/opportunities/" + str(lost["id"]) + "/win", 409,
+                 ("CRM_OPPORTUNITY_STATE_CONFLICT", "COMMON_STATE_CONFLICT"), body={},
+                 token=sales_token, idem="SMOKE-P3-OPP-LOST-WIN-" + SUFFIX,
+                 label="a LOST opportunity cannot be won")
+    expect_error("POST", "/api/crm/opportunities/" + str(lost["id"]) + "/lose", 409,
+                 ("CRM_OPPORTUNITY_STATE_CONFLICT", "COMMON_STATE_CONFLICT"), body={},
+                 token=sales_token, idem="SMOKE-P3-OPP-LOST-AGAIN-" + SUFFIX,
+                 label="a LOST opportunity cannot be lost twice")
+    expect_error("POST", "/api/crm/opportunities/" + str(lost["id"]) + "/convert", 409,
+                 ("CRM_OPPORTUNITY_NOT_CONVERTIBLE", "CRM_OPPORTUNITY_STATE_CONFLICT"),
+                 body={"warehouseId": warehouse_1_id,
+                       "lines": [order_line(mat_1_id, "1", "10.00")]},
+                 token=sales_token, idem="SMOKE-P3-OPP-LOST-CONVERT-" + SUFFIX,
+                 label="a LOST opportunity cannot be converted")
+
+    convert_warehouse = warehouse_1_id
+    convert_lines = [order_line(mat_1_id, "2", "25.50")]
+    convert_key = "SMOKE-P3-OPP-CONVERT-ACTION"
+    convert_payload = {"warehouseId": convert_warehouse, "lines": convert_lines}
+    converted, converted_status = post_idem("/api/crm/opportunities/" + str(convert["id"]) + "/convert",
+                                            convert_payload, sales_token, convert_key,
+                                            "convert fixed opportunity")
+    check(converted_status in (200, 201), "fixed convert status")
+    check(isinstance(converted, dict) and isinstance(converted.get("id"), int),
+          "fixed convert returned no order id")
+    check_equal(converted.get("status"), "DRAFT", "convert must return a DRAFT order")
+    converted_live = get_order(converted["id"], sales_token, "read fixed converted order")
+    check(converted_live.get("status") in ("DRAFT", "CONFIRMED", "CANCELLED"),
+          "converted order has an unexpected historical status")
+    check_equal(converted_live.get("opportunityId"), convert["id"], "converted order source opportunity")
+    convert = call("GET", "/api/crm/opportunities/" + str(convert["id"]), token=sales_token,
+                   label="read converted opportunity")
+    check_equal(convert.get("status"), "WON", "convert must mark the opportunity WON")
+    replay_converted, replay_converted_status = post_idem(
+        "/api/crm/opportunities/" + str(convert["id"]) + "/convert", convert_payload, sales_token,
+        convert_key, "replay fixed convert")
+    check_equal(replay_converted_status, 200, "fixed convert replay status")
+    check_equal(replay_converted.get("id"), converted.get("id"), "fixed convert replay order id")
+    expect_error("POST", "/api/crm/opportunities/" + str(convert["id"]) + "/convert", 409,
+                 "IDEMPOTENCY_CONFLICT", body=dict(convert_payload, warehouseId=warehouse_2_id),
+                 token=sales_token, idem=convert_key, label="convert same key different body")
+    expect_error("POST", "/api/crm/opportunities/" + str(convert["id"]) + "/convert", 409,
+                 ("CRM_OPPORTUNITY_ALREADY_CONVERTED", "CRM_OPPORTUNITY_STATE_CONFLICT"),
+                 body=convert_payload, token=sales_token,
+                 idem="SMOKE-P3-OPP-CONVERT-AGAIN-" + SUFFIX,
+                 label="a converted opportunity cannot create a second order")
+    fixed_order_count = db_int("SELECT COUNT(*) FROM erp_sales.sales_order WHERE opportunity_id="
+                               + str(convert["id"]))
+    check_equal(fixed_order_count, 1, "a converted opportunity must have exactly one order")
+
+    follow_up_body = {"customerId": customer_id, "opportunityId": convert["id"],
+                      "content": "SMOKE P3 跟进 " + SUFFIX,
+                      "followedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
+    follow_up_key = "SMOKE-P3-FOLLOW-UP-" + SUFFIX
+    follow_up, follow_up_status = post_idem("/api/crm/follow-ups", follow_up_body, sales_token,
+                                            follow_up_key, "create follow-up")
+    check_equal(follow_up_status, 201, "follow-up create status")
+    FOLLOW_UPS_CREATED += 1
+    follow_replay, follow_replay_status = post_idem("/api/crm/follow-ups", follow_up_body, sales_token,
+                                                    follow_up_key, "replay follow-up")
+    check_equal(follow_replay_status, 200, "follow-up replay status")
+    check_equal(follow_replay.get("id"), follow_up.get("id"), "follow-up replay id")
+    follow_rows = all_records("/api/crm/follow-ups", sales_token,
+                              {"customerId": customer_id, "opportunityId": convert["id"],
+                               "sort": "createdAt,desc"}, "list follow-ups")
+    check(any(row.get("id") == follow_up["id"] for row in follow_rows),
+          "follow-up is missing from the filtered list")
+    expect_error("POST", "/api/crm/follow-ups", 400, "COMMON_VALIDATION_FAILED",
+                 body={"customerId": second_customer["id"], "opportunityId": convert["id"],
+                       "content": "SMOKE P3 客户不匹配", "followedAt": follow_up_body["followedAt"]},
+                 token=sales_token, idem="SMOKE-P3-FOLLOW-UP-MISMATCH-" + SUFFIX,
+                 label="follow-up opportunity must belong to the customer")
+    for method in ("PUT", "DELETE"):
+        body = {} if method == "PUT" else None
+        status, payload, trace_id, label = raw_request(method, "/api/crm/follow-ups/" + str(follow_up["id"]),
+                                                       body, token=sales_token, label=method + " follow-up")
+        check(status in (404, 405), label + ": follow-ups are append-only, got HTTP " + str(status))
+        check(isinstance(payload, dict), label + ": response is not a unified error envelope")
+        validate_trace(payload, label, trace_id)
+
+    concurrent_code = "SMOKE-P3-OPP-CONC-" + SUFFIX
+    concurrent_body = {"code": concurrent_code, "customerId": customer_id,
+                       "name": "SMOKE P3 并发转单商机", "expectedAmount": "900.00"}
+    concurrent_opp, concurrent_status = post_idem("/api/crm/opportunities", concurrent_body, sales_token,
+                                                  "SMOKE-P3-OPP-CONC-CREATE-" + SUFFIX,
+                                                  "create concurrent opportunity")
+    check_equal(concurrent_status, 201, "concurrent opportunity create status")
+    OPPORTUNITIES_CREATED += 1
+    concurrent_convert = {"warehouseId": warehouse_1_id,
+                          "lines": [order_line(mat_2_id, "1", "9.90")]}
+    barrier = threading.Barrier(2)
+
+    def attempt_convert(key):
+        barrier.wait(timeout=10)
+        status, payload, trace_id, label = raw_request(
+            "POST", "/api/crm/opportunities/" + str(concurrent_opp["id"]) + "/convert",
+            concurrent_convert, token=sales_token, idem=key,
+            label="concurrent convert " + key[-8:])
+        if not isinstance(payload, dict):
+            raise SmokeFailure("concurrent convert did not return JSON")
+        validate_trace(payload, label, trace_id)
+        return status, payload, label
+
+    key_a = "SMOKE-P3-OPP-CONC-A-" + SUFFIX
+    key_b = "SMOKE-P3-OPP-CONC-B-" + SUFFIX
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(attempt_convert, key_a), pool.submit(attempt_convert, key_b)]
+        outcomes = [future.result() for future in futures]
+    successes = [outcome for outcome in outcomes if outcome[0] in (200, 201)]
+    conflicts = [outcome for outcome in outcomes if outcome[0] == 409]
+    check_equal(len(successes), 1, "concurrent convert must have exactly one success")
+    check_equal(len(conflicts), 1, "concurrent convert must have exactly one conflict")
+    winner = successes[0][1].get("data")
+    check(isinstance(winner, dict) and isinstance(winner.get("id"), int),
+          "concurrent convert winner returned no order id")
+    check_equal(winner.get("status"), "DRAFT", "concurrent convert winner status")
+    check_equal(winner.get("opportunityId"), concurrent_opp["id"], "concurrent convert source opportunity")
+    check(conflicts[0][1].get("code") in ("CRM_OPPORTUNITY_ALREADY_CONVERTED",
+                                          "CRM_OPPORTUNITY_STATE_CONFLICT"),
+          "concurrent convert conflict code is unexpected")
+    concurrent_order_count = db_int("SELECT COUNT(*) FROM erp_sales.sales_order WHERE opportunity_id="
+                                    + str(concurrent_opp["id"]))
+    check_equal(concurrent_order_count, 1, "concurrent convert must leave exactly one order")
+    winner_key = key_a if successes[0][1] is outcomes[0][1] else key_b
+    replayed_winner, replayed_status = post_idem(
+        "/api/crm/opportunities/" + str(concurrent_opp["id"]) + "/convert", concurrent_convert,
+        sales_token, winner_key, "replay concurrent convert winner")
+    check_equal(replayed_status, 200, "concurrent convert winner replay status")
+    check_equal(replayed_winner.get("id"), winner.get("id"), "concurrent convert winner replay id")
+    loser_key = key_b if winner_key == key_a else key_a
+    expect_error("POST", "/api/crm/opportunities/" + str(concurrent_opp["id"]) + "/convert", 409,
+                 ("CRM_OPPORTUNITY_ALREADY_CONVERTED", "CRM_OPPORTUNITY_STATE_CONFLICT",
+                  "IDEMPOTENCY_CONFLICT"), body=concurrent_convert, token=sales_token,
+                 idem=loser_key, label="concurrent convert loser retry")
+
+    invalid_order_body = order_body(customer_id, warehouse_1_id,
+                                    [order_line(mat_1_id, "1", "10.00")])
+    invalid_cases = [
+        ("empty lines", order_body(customer_id, warehouse_1_id, [])),
+        ("duplicate item", order_body(customer_id, warehouse_1_id,
+                                      [order_line(mat_1_id, "1", "10.00"),
+                                       order_line(mat_1_id, "2", "10.00")])),
+        ("zero quantity", order_body(customer_id, warehouse_1_id,
+                                     [order_line(mat_1_id, "0", "10.00")])),
+        ("negative quantity", order_body(customer_id, warehouse_1_id,
+                                         [order_line(mat_1_id, "-1", "10.00")])),
+        ("four decimal quantity", order_body(customer_id, warehouse_1_id,
+                                             [order_line(mat_1_id, "1.2345", "10.00")])),
+        ("negative price", order_body(customer_id, warehouse_1_id,
+                                      [order_line(mat_1_id, "1", "-1.00")])),
+    ]
+    for index, (description, body) in enumerate(invalid_cases):
+        expect_error("POST", "/api/sales/orders", 400, "COMMON_VALIDATION_FAILED", body=body,
+                     token=sales_token, idem="SMOKE-P3-ORDER-INVALID-" + str(index) + "-" + SUFFIX,
+                     label="invalid order " + description)
+    expect_error("POST", "/api/sales/orders", (400, 404),
+                 ("COMMON_VALIDATION_FAILED", "COMMON_RESOURCE_NOT_FOUND"),
+                 body=order_body(customer_id, warehouse_1_id,
+                                 [order_line(999999999, "1", "10.00")]),
+                 token=sales_token, idem="SMOKE-P3-ORDER-MISSING-ITEM-" + SUFFIX,
+                 label="order with a missing item")
+    expect_error("POST", "/api/sales/orders", (400, 404),
+                 ("COMMON_VALIDATION_FAILED", "COMMON_RESOURCE_NOT_FOUND"),
+                 body=order_body(customer_id, 999999999, [order_line(mat_1_id, "1", "10.00")]),
+                 token=sales_token, idem="SMOKE-P3-ORDER-MISSING-WH-" + SUFFIX,
+                 label="order with a missing warehouse")
+    expect_error("POST", "/api/sales/orders", 400, "COMMON_VALIDATION_FAILED",
+                 body=order_body(999999999, warehouse_1_id, [order_line(mat_1_id, "1", "10.00")]),
+                 token=sales_token, idem="SMOKE-P3-ORDER-MISSING-CUSTOMER-" + SUFFIX,
+                 label="order with a missing customer")
+    disabled_item = ensure_disabled_item("SMOKE-P3-ITEM-DISABLED", admin_token)
+    disabled_warehouse = ensure_disabled_warehouse("SMOKE-P3-WH-DISABLED", admin_token)
+    expect_error("POST", "/api/sales/orders", 400, "COMMON_VALIDATION_FAILED",
+                 body=order_body(customer_id, warehouse_1_id,
+                                 [order_line(disabled_item["id"], "1", "10.00")]),
+                 token=sales_token, idem="SMOKE-P3-ORDER-DISABLED-ITEM-" + SUFFIX,
+                 label="order with a disabled item")
+    expect_error("POST", "/api/sales/orders", 400, "COMMON_VALIDATION_FAILED",
+                 body=order_body(customer_id, disabled_warehouse["id"],
+                                 [order_line(mat_1_id, "1", "10.00")]),
+                 token=sales_token, idem="SMOKE-P3-ORDER-DISABLED-WH-" + SUFFIX,
+                 label="order with a disabled warehouse")
+    expect_error("POST", "/api/sales/orders", 400, "COMMON_VALIDATION_FAILED",
+                 body=invalid_order_body, token=sales_token,
+                 label="order create without an idempotency key")
+    expect_error("POST", "/api/sales/orders", 400, "COMMON_VALIDATION_FAILED",
+                 body=invalid_order_body, token=sales_token, idem="short",
+                 label="order create with an invalid idempotency key")
+
+    edit_key = "SMOKE-P3-ORDER-EDIT-CREATE-" + SUFFIX
+    edit_body = order_body(customer_id, warehouse_1_id,
+                           [order_line(mat_1_id, "2.5", "10.25"),
+                            order_line(mat_2_id, "1", "0.10")])
+    edit_order = create_order(sales_token, edit_body, edit_key, "create editable order")
+    check_number(edit_order.get("totalAmount"), "25.73", "editable order total")
+    lines = edit_order.get("lines") or []
+    check_equal(len(lines), 2, "editable order line count")
+    check_equal(lines[0].get("itemCode"), "MAT-001", "editable order first line code")
+    check_equal(lines[0].get("itemName"), item_mat_1.get("name"), "editable order first line name")
+    check_equal(lines[0].get("unit"), item_mat_1.get("unit"), "editable order first line unit")
+    check_number(lines[0].get("quantity"), "2.5", "editable order first line quantity")
+    check_number(lines[0].get("unitPrice"), "10.25", "editable order first line unit price")
+    check_number(lines[0].get("lineAmount"), "25.63", "editable order first line amount")
+    check_number(lines[1].get("quantity"), "1", "editable order second line quantity")
+    check_number(lines[1].get("unitPrice"), "0.1", "editable order second line unit price")
+    check_number(lines[1].get("lineAmount"), "0.10", "editable order second line amount")
+    replay_edit, replay_edit_status = post_idem("/api/sales/orders", edit_body, sales_token, edit_key,
+                                                "replay editable order")
+    check_equal(replay_edit_status, 200, "editable order replay status")
+    check_equal(replay_edit.get("id"), edit_order.get("id"), "editable order replay id")
+    expect_error("POST", "/api/sales/orders", 409, "IDEMPOTENCY_CONFLICT",
+                 body=order_body(customer_id, warehouse_1_id,
+                                 [order_line(fg_id, "1", "1.00")]),
+                 token=sales_token, idem=edit_key, label="order same key different body")
+
+    update_lines = [order_line(fg_id, "3", "19.99")]
+    update_body = order_body(customer_id, warehouse_1_id, update_lines, edit_order["version"])
+    update_key = "SMOKE-P3-ORDER-EDIT-UPDATE-" + SUFFIX
+    update_status, update_payload, update_trace, update_label = raw_request(
+        "PUT", "/api/sales/orders/" + str(edit_order["id"]), update_body, token=sales_token,
+        idem=update_key, label="update editable order")
+    check_equal(update_status, 200, "editable order update status")
+    validate_trace(update_payload, update_label, update_trace)
+    check_equal(update_payload.get("code"), "OK", "editable order update code")
+    updated = update_payload.get("data")
+    check(isinstance(updated, dict), "editable order update returned no data")
+    check_equal(updated.get("version"), edit_order["version"] + 1, "editable order version after update")
+    check_equal(len(updated.get("lines") or []), 1, "editable order replaced line count")
+    check_equal(updated["lines"][0].get("itemCode"), "FG-001", "editable order replaced item")
+    check_number(updated.get("totalAmount"), "59.97", "editable order total after update")
+    replay_update_status, replay_update_payload, replay_update_trace, replay_update_label = raw_request(
+        "PUT", "/api/sales/orders/" + str(edit_order["id"]), update_body, token=sales_token,
+        idem=update_key, label="replay editable order update")
+    check_equal(replay_update_status, 200, "editable order update replay status")
+    validate_trace(replay_update_payload, replay_update_label, replay_update_trace)
+    check_equal(replay_update_payload.get("code"), "OK", "editable order update replay code")
+    replay_updated = replay_update_payload.get("data")
+    check(isinstance(replay_updated, dict), "editable order update replay returned no data")
+    check_equal(replay_updated.get("version"), updated.get("version"),
+                "editable order update replay version")
+    expect_error("PUT", "/api/sales/orders/" + str(edit_order["id"]), 409,
+                 "IDEMPOTENCY_CONFLICT",
+                 body=order_body(customer_id, warehouse_1_id,
+                                 [order_line(mat_2_id, "1", "2.00")], edit_order["version"]),
+                 token=sales_token, idem=update_key, label="order update same key different body")
+    expect_error("PUT", "/api/sales/orders/" + str(edit_order["id"]), 409,
+                 "COMMON_STATE_CONFLICT",
+                 body=order_body(customer_id, warehouse_1_id,
+                                 [order_line(mat_2_id, "1", "2.00")], edit_order["version"]),
+                 token=sales_token, idem="SMOKE-P3-ORDER-EDIT-STALE-" + SUFFIX,
+                 label="stale order update")
+    call("POST", "/api/sales/orders/" + str(edit_order["id"]) + "/cancel", {},
+         token=sales_token, idem="SMOKE-P3-ORDER-EDIT-CANCEL-" + SUFFIX,
+         label="cancel editable order")
+
+    page = call("GET", "/api/sales/orders?page=1&size=2&sort=orderNo,asc", token=sales_token,
+                label="sales order pagination")
+    check_equal(page.get("page"), 1, "sales order page metadata")
+    check_equal(page.get("size"), 2, "sales order size metadata")
+    page_numbers = [row.get("orderNo") for row in page.get("content") or []]
+    check_equal(page_numbers, sorted(page_numbers), "sales order sort=orderNo,asc")
+    expect_error("GET", "/api/sales/orders?page=1&size=20&sort=bogus,desc", 400,
+                 "COMMON_VALIDATION_FAILED", token=sales_token, label="sales order invalid sort")
+    expect_error("GET", "/api/sales/orders?page=0&size=20&sort=orderNo,asc", 400,
+                 "COMMON_VALIDATION_FAILED", token=sales_token, label="sales order invalid page")
+    expect_error("GET", "/api/sales/orders?page=1&size=101&sort=orderNo,asc", 400,
+                 "COMMON_VALIDATION_FAILED", token=sales_token, label="sales order invalid size")
+    duplicate_order_no = db_int("SELECT COUNT(*) - COUNT(DISTINCT order_no) FROM erp_sales.sales_order")
+    check_equal(duplicate_order_no, 0, "sales order numbers must be unique")
+
+    confirm_before = {mat_1_id: stock_snapshot(mat_1_id, warehouse_1_id, sales_token),
+                      mat_2_id: stock_snapshot(mat_2_id, warehouse_1_id, sales_token)}
+    confirm_order = create_order(sales_token,
+                                 order_body(customer_id, warehouse_1_id,
+                                            [order_line(mat_1_id, "2", "12.00"),
+                                             order_line(mat_2_id, "1", "8.00")]),
+                                 "SMOKE-P3-ORDER-CONFIRM-CREATE-" + SUFFIX,
+                                 "create confirmable order")
+    confirm_key = "SMOKE-P3-ORDER-CONFIRM-" + SUFFIX
+    confirmed = order_action(confirm_order["id"], "confirm", sales_token, confirm_key, body={},
+                             label="confirm multi-line order")
+    check_equal(confirmed.get("status"), "CONFIRMED", "multi-line confirm status")
+    check_equal(confirmed.get("version"), confirm_order["version"] + 1, "multi-line confirm version")
+    confirm_request = "SO-CONFIRM:" + str(confirm_order["id"])
+    reservation_rows = assert_reservation_rows(confirm_order["id"], confirm_request, sales_token,
+                                               "RESERVED", {mat_1_id: "2", mat_2_id: "1"})
+    reserve_ledgers = assert_ledger_rows(confirm_request, sales_token, "SALES_RESERVE",
+                                         {mat_1_id: ("0", "2"), mat_2_id: ("0", "1")})
+    check_equal(len(reservation_rows), 2, "multi-line confirm reservation count")
+    check_equal(len(reserve_ledgers), 2, "multi-line confirm reserve ledger count")
+    for item_id, quantity in ((mat_1_id, Decimal("2")), (mat_2_id, Decimal("1"))):
+        check_stock_snapshot(confirm_before[item_id], item_id, warehouse_1_id, sales_token,
+                             "multi-line confirm stock", on_hand_delta=Decimal("0"),
+                             reserved_delta=quantity)
+    replay_confirm = order_action(confirm_order["id"], "confirm", sales_token, confirm_key, body={},
+                                  label="replay multi-line confirm")
+    check_equal(replay_confirm.get("version"), confirmed.get("version"), "confirm replay version")
+    check_equal(len(reservations_for(confirm_request, sales_token)), 2,
+                "confirm replay must not add reservations")
+    check_equal(len(ledgers_for(confirm_request, sales_token)), 2,
+                "confirm replay must not add reserve ledgers")
+    for item_id in (mat_1_id, mat_2_id):
+        replay_before = stock_snapshot(item_id, warehouse_1_id, sales_token)
+        check_stock_snapshot(replay_before, item_id, warehouse_1_id, sales_token,
+                             "confirm replay stock", version_unchanged=True)
+    order_action_error(confirm_order["id"], "confirm", sales_token,
+                       "SMOKE-P3-ORDER-CONFIRM-AGAIN-" + SUFFIX, 409,
+                       ("SALES_ORDER_NOT_CONFIRMABLE", "COMMON_STATE_CONFLICT"), body={},
+                       label="confirm an already CONFIRMED order")
+    order_action_error(confirm_order["id"], "confirm", sales_token, confirm_key, 409,
+                       "IDEMPOTENCY_CONFLICT", body={"version": confirm_order["version"]},
+                       label="confirm same key different body")
+
+    confirmed_edit = order_body(customer_id, warehouse_1_id,
+                                [order_line(mat_1_id, "1", "12.00")], confirmed["version"])
+    expect_error("PUT", "/api/sales/orders/" + str(confirm_order["id"]), 409,
+                 "SALES_ORDER_NOT_DRAFT", body=confirmed_edit, token=sales_token,
+                 idem="SMOKE-P3-ORDER-CONFIRMED-EDIT-" + SUFFIX, label="edit a CONFIRMED order")
+
+    cancel_key = "SMOKE-P3-ORDER-CANCEL-" + SUFFIX
+    cancelled = order_action(confirm_order["id"], "cancel", sales_token, cancel_key, body={},
+                             label="cancel CONFIRMED order")
+    check_equal(cancelled.get("status"), "CANCELLED", "CONFIRMED cancel status")
+    check_equal(cancelled.get("version"), confirmed.get("version") + 1, "CONFIRMED cancel version")
+    assert_reservation_rows(confirm_order["id"], confirm_request, sales_token, "RELEASED",
+                            {mat_1_id: "2", mat_2_id: "1"})
+    release_request = "SO-CANCEL:" + str(confirm_order["id"])
+    assert_ledger_rows(release_request, sales_token, "SALES_RELEASE",
+                       {mat_1_id: ("0", "-2"), mat_2_id: ("0", "-1")})
+    for item_id in (mat_1_id, mat_2_id):
+        check_stock_snapshot(confirm_before[item_id], item_id, warehouse_1_id, sales_token,
+                             "CONFIRMED cancel stock", on_hand_delta=Decimal("0"),
+                             reserved_delta=Decimal("0"))
+    replay_cancel = order_action(confirm_order["id"], "cancel", sales_token, cancel_key, body={},
+                                 label="replay CONFIRMED cancel")
+    check_equal(replay_cancel.get("version"), cancelled.get("version"), "cancel replay version")
+    check_equal(len(ledgers_for(release_request, sales_token)), 2,
+                "cancel replay must not add release ledgers")
+    order_action_error(confirm_order["id"], "cancel", sales_token,
+                       "SMOKE-P3-ORDER-CANCEL-AGAIN-" + SUFFIX, 409,
+                       ("SALES_ORDER_NOT_CANCELLABLE", "COMMON_STATE_CONFLICT"), body={},
+                       label="cancel an already CANCELLED order")
+    order_action_error(confirm_order["id"], "cancel", sales_token, cancel_key, 409,
+                       "IDEMPOTENCY_CONFLICT", body={"version": confirmed["version"]},
+                       label="cancel same key different body")
+
+    draft_before = stock_snapshot(mat_1_id, warehouse_1_id, sales_token)
+    draft_cancel_order = create_order(sales_token,
+                                      order_body(customer_id, warehouse_1_id,
+                                                 [order_line(mat_1_id, "4", "5.00")]),
+                                      "SMOKE-P3-ORDER-DRAFT-CANCEL-CREATE-" + SUFFIX,
+                                      "create draft-cancel order")
+    draft_cancelled = order_action(draft_cancel_order["id"], "cancel", sales_token,
+                                   "SMOKE-P3-ORDER-DRAFT-CANCEL-" + SUFFIX, body={},
+                                   label="cancel DRAFT order")
+    check_equal(draft_cancelled.get("status"), "CANCELLED", "DRAFT cancel status")
+    draft_replay = order_action(draft_cancel_order["id"], "cancel", sales_token,
+                                "SMOKE-P3-ORDER-DRAFT-CANCEL-" + SUFFIX, body={},
+                                label="replay DRAFT cancel")
+    check_equal(draft_replay.get("status"), "CANCELLED", "DRAFT cancel replay status")
+    check_equal(draft_replay.get("version"), draft_cancelled.get("version"),
+                "DRAFT cancel replay version")
+    check_equal(len(reservations_for("SO-CONFIRM:" + str(draft_cancel_order["id"]), sales_token)), 0,
+                "DRAFT cancel must not create reservations")
+    check_equal(len(ledgers_for("SO-CONFIRM:" + str(draft_cancel_order["id"]), sales_token)), 0,
+                "DRAFT cancel must not create reserve ledgers")
+    check_equal(len(ledgers_for("SO-CANCEL:" + str(draft_cancel_order["id"]), sales_token)), 0,
+                "DRAFT cancel must not call the inventory release API")
+    check_stock_snapshot(draft_before, mat_1_id, warehouse_1_id, sales_token,
+                         "DRAFT cancel stock", version_unchanged=True)
+
+    insufficient_before = {mat_1_id: stock_snapshot(mat_1_id, warehouse_1_id, sales_token),
+                           mat_2_id: stock_snapshot(mat_2_id, warehouse_1_id, sales_token)}
+    insufficient_order = create_order(sales_token,
+                                      order_body(customer_id, warehouse_1_id,
+                                                 [order_line(mat_1_id, "1", "3.00"),
+                                                  order_line(mat_2_id, "999999", "3.00")]),
+                                      "SMOKE-P3-ORDER-INSUFFICIENT-CREATE-" + SUFFIX,
+                                      "create insufficient-stock order")
+    expect_error("POST", "/api/sales/orders/" + str(insufficient_order["id"]) + "/confirm", 409,
+                 "INV_STOCK_NOT_ENOUGH", body={}, token=sales_token,
+                 idem="SMOKE-P3-ORDER-INSUFFICIENT-CONFIRM-" + SUFFIX,
+                 label="confirm with insufficient stock")
+    wait_until(lambda: get_order(insufficient_order["id"], sales_token,
+                                 "poll insufficient order")["status"] == "DRAFT",
+               "insufficient order did not return to DRAFT")
+    insufficient_after = get_order(insufficient_order["id"], sales_token,
+                                   "read insufficient order after failure")
+    check_equal(insufficient_after.get("version"), insufficient_order.get("version"),
+                "insufficient order version must be restored")
+    check_equal(len(reservations_for("SO-CONFIRM:" + str(insufficient_order["id"]), sales_token)), 0,
+                "insufficient confirm must leave no reservations")
+    check_equal(len(ledgers_for("SO-CONFIRM:" + str(insufficient_order["id"]), sales_token)), 0,
+                "insufficient confirm must leave no ledgers")
+    for item_id in (mat_1_id, mat_2_id):
+        check_stock_snapshot(insufficient_before[item_id], item_id, warehouse_1_id, sales_token,
+                             "insufficient confirm stock", version_unchanged=True)
+
+    ac03_lines = {mat_1_id: "1", mat_2_id: "1"}
+    ac03_before = {mat_1_id: stock_snapshot(mat_1_id, warehouse_1_id, sales_token),
+                   mat_2_id: stock_snapshot(mat_2_id, warehouse_1_id, sales_token)}
+    ac03_order = create_order(sales_token,
+                              order_body(customer_id, warehouse_1_id,
+                                         [order_line(mat_1_id, "1", "6.00"),
+                                          order_line(mat_2_id, "1", "7.00")]),
+                              "SMOKE-P3-AT-CREATE-" + SUFFIX, "create AC-03 order")
+    ac03_before_version = ac03_order.get("version")
+    SWITCH_ENABLED = True
+    switch = call("POST", "/api/sales/demo/at-failure", {"enabled": True}, token=admin_token,
+                  label="enable AT failure switch")
+    check_equal(switch.get("enabled"), True, "AT failure switch must enable")
+    status, failure_payload, failure_trace, failure_label = raw_request(
+        "POST", "/api/sales/orders/" + str(ac03_order["id"]) + "/confirm", {},
+        token=sales_token, idem="SMOKE-P3-AT-CONFIRM-" + SUFFIX,
+        label="AC-03 forced failure", traceparent=AC03_TRACE_PARENT)
+    check(status in (409, 503), "AC-03 failure returned HTTP " + str(status) + ", expected 409 or 503")
+    check(isinstance(failure_payload, dict), "AC-03 failure is not a JSON error envelope")
+    validate_trace(failure_payload, failure_label, AC03_TRACE_ID)
+    check_equal(failure_payload.get("code"), "DEMO_AT_ROLLBACK", "AC-03 failure code")
+    check(failure_payload.get("data") is None, "AC-03 failure must not return data")
+    ac03_trace = failure_payload.get("traceId")
+    check_equal(ac03_trace, AC03_TRACE_ID, "AC-03 traceId")
+
+    def ac03_rolled_back():
+        try:
+            order = get_order(ac03_order["id"], sales_token, "poll AC-03 order")
+            if order.get("status") != "DRAFT" or order.get("version") != ac03_before_version:
+                return False
+            for item_id, snapshot in ac03_before.items():
+                current = stock_snapshot(item_id, warehouse_1_id, sales_token, validate=False)
+                if (current["onHand"] != snapshot["onHand"] or current["reserved"] != snapshot["reserved"]
+                        or current["version"] != snapshot["version"]):
+                    return False
+            if reservations_for("SO-CONFIRM:" + str(ac03_order["id"]), sales_token):
+                return False
+            if ledgers_for("SO-CONFIRM:" + str(ac03_order["id"]), sales_token):
+                return False
+            return True
+        except SmokeFailure:
+            return False
+
+    wait_until(ac03_rolled_back, "AC-03 rollback did not restore order, stock, reservations and ledgers", 120)
+    check_equal(db_order_state(ac03_order["id"])[0], "DRAFT", "AC-03 database order status")
+    check_equal(db_order_state(ac03_order["id"])[1], ac03_before_version, "AC-03 database order version")
+    check_equal(db_int("SELECT COUNT(*) FROM erp_inventory.inv_stock_reservation WHERE request_id='"
+                       + sql_text("SO-CONFIRM:" + str(ac03_order["id"])) + "'"), 0,
+                "AC-03 must leave no stock reservations")
+    check_equal(db_int("SELECT COUNT(*) FROM erp_inventory.inv_stock_ledger WHERE request_id IN ('"
+                       + sql_text("SO-CONFIRM:" + str(ac03_order["id"])) + "','"
+                       + sql_text("SO-CANCEL:" + str(ac03_order["id"])) + "')"), 0,
+                "AC-03 must leave no stock ledgers")
+    check_equal(outbox_references("erp_sales", ac03_order["id"], ac03_order["orderNo"]), 0,
+                "AC-03 must leave no erp_sales outbox event")
+    check_equal(outbox_references("erp_inventory", ac03_order["id"], ac03_order["orderNo"]), 0,
+                "AC-03 must leave no erp_inventory outbox event")
+    wait_for_log("erp-crm-sales", ac03_trace, "Sales log for the AC-03 traceId")
+    wait_for_log("erp-inventory-mes", ac03_trace, "Inventory log for the AC-03 traceId")
+    sales_logs = service_logs("erp-crm-sales")
+    xid = None
+    for line in sales_logs.splitlines():
+        if ac03_trace in line and "demo AT rollback triggered" in line:
+            match = re.search(r"xid[=:]\s*([^\s,]+)", line)
+            if match:
+                xid = match.group(1)
+                break
+    check(xid is not None and xid not in ("", "null", "NULL"),
+          "Sales log does not contain a non-empty XID for the AC-03 traceId")
+    wait_until(lambda: xid.lower() in service_logs("erp-inventory-mes").lower(),
+               "Inventory Seata branch log for the AC-03 XID")
+    inventory_logs = service_logs("erp-inventory-mes")
+    rollback_lines = [line for line in (inventory_logs + sales_logs + service_logs("seata")).splitlines()
+                      if xid.lower() in line.lower() and "rollback" in line.lower()]
+    check(len(rollback_lines) > 0,
+          "Inventory logs do not show a Seata branch rollback for the AC-03 XID")
+    wait_until(lambda: undo_rows("erp_sales", xid) == 0 and undo_rows("erp_inventory", xid) == 0,
+               "Seata undo_log rows for the AC-03 XID were not cleaned", 120)
+    check_equal(undo_rows("erp_sales", xid), 0, "erp_sales undo_log cleanup for the AC-03 XID")
+    check_equal(undo_rows("erp_inventory", xid), 0, "erp_inventory undo_log cleanup for the AC-03 XID")
+    failure_stock_after = {item_id: stock_snapshot(item_id, warehouse_1_id, sales_token)
+                           for item_id in (mat_1_id, mat_2_id)}
+    for item_id, snapshot in ac03_before.items():
+        check_equal(failure_stock_after[item_id]["onHand"], snapshot["onHand"],
+                    "AC-03 onHand restored for item " + str(item_id))
+        check_equal(failure_stock_after[item_id]["reserved"], snapshot["reserved"],
+                    "AC-03 reserved restored for item " + str(item_id))
+        check_equal(failure_stock_after[item_id]["version"], snapshot["version"],
+                    "AC-03 stock version restored for item " + str(item_id))
+    ac03_idem_key = "SMOKE-P3-AT-CONFIRM-" + SUFFIX
+    ac03_idem_sql = ("SELECT status FROM erp_sales.idempotency_record WHERE user_id="
+                     + str(sales_user_id) + " AND operation='SALES_ORDER_CONFIRM' AND idem_key='"
+                     + sql_text(ac03_idem_key) + "'")
+    wait_until(lambda: db_query(ac03_idem_sql) in ("FAILED", ""),
+               "AC-03 idempotency record did not settle into a retryable state", 60)
+    ac03_idem_status = db_query(ac03_idem_sql)
+    check(ac03_idem_status in ("FAILED", ""),
+          "AC-03 failed confirm left the idempotency record in a state that cannot be retried: "
+          + repr(ac03_idem_status))
+    if ac03_idem_status == "":
+        print("[smoke-p3] WARN: the failed AC-03 idempotency record was rolled back; "
+              "the retry must recreate and complete it")
+
+    disabled_switch = call("POST", "/api/sales/demo/at-failure", {"enabled": False}, token=admin_token,
+                           label="disable AT failure switch")
+    SWITCH_ENABLED = disabled_switch.get("enabled") is True
+    check_equal(disabled_switch.get("enabled"), False, "AT failure switch must disable")
+    read_switch = call("GET", "/api/sales/demo/at-failure", token=admin_token,
+                       label="read disabled AT failure switch")
+    if read_switch.get("enabled") is True:
+        SWITCH_ENABLED = True
+    check_equal(read_switch.get("enabled"), False, "AT failure switch must be off before retry")
+
+    retry_key = ac03_idem_key
+    retried = order_action(ac03_order["id"], "confirm", sales_token, retry_key, body={},
+                           label="retry AC-03 confirm with the same idempotency key")
+    check_equal(retried.get("status"), "CONFIRMED", "AC-03 retry status")
+    ac03_idem_after = db_query("SELECT status FROM erp_sales.idempotency_record WHERE user_id="
+                               + str(sales_user_id) + " AND operation='SALES_ORDER_CONFIRM' AND idem_key='"
+                               + sql_text(ac03_idem_key) + "'")
+    check_equal(ac03_idem_after, "COMPLETED",
+                "AC-03 retry must complete the idempotency record instead of replaying a failure")
+    check_equal(retried.get("version"), ac03_before_version + 1, "AC-03 retry version")
+    assert_reservation_rows(ac03_order["id"], "SO-CONFIRM:" + str(ac03_order["id"]), sales_token,
+                            "RESERVED", ac03_lines)
+    check_equal(len(ledgers_for("SO-CONFIRM:" + str(ac03_order["id"]), sales_token, "SALES_RESERVE")), 2,
+                "AC-03 retry must create real reserve ledgers")
+    retried_cancel = order_action(ac03_order["id"], "cancel", sales_token,
+                                  "SMOKE-P3-AT-CANCEL-" + SUFFIX, body={},
+                                  label="cancel the AC-03 retry order")
+    check_equal(retried_cancel.get("status"), "CANCELLED", "AC-03 retry cancel status")
+    assert_reservation_rows(ac03_order["id"], "SO-CONFIRM:" + str(ac03_order["id"]), sales_token,
+                            "RELEASED", ac03_lines)
+    assert_ledger_rows("SO-CANCEL:" + str(ac03_order["id"]), sales_token, "SALES_RELEASE",
+                       {mat_1_id: ("0", "-1"), mat_2_id: ("0", "-1")})
+    for item_id, snapshot in ac03_before.items():
+        check_stock_snapshot(snapshot, item_id, warehouse_1_id, sales_token,
+                             "AC-03 retry cancel stock", on_hand_delta=Decimal("0"),
+                             reserved_delta=Decimal("0"))
+    check_equal(outbox_references("erp_sales", ac03_order["id"], ac03_order["orderNo"]), 0,
+                "AC-03 retry must not create an erp_sales outbox event")
+    check_equal(outbox_references("erp_inventory", ac03_order["id"], ac03_order["orderNo"]), 0,
+                "AC-03 retry must not create an erp_inventory outbox event")
+
+    trace_order = create_order(sales_token,
+                               order_body(customer_id, warehouse_1_id,
+                                          [order_line(mat_1_id, "1", "4.00"),
+                                           order_line(mat_2_id, "1", "5.00")]),
+                               "SMOKE-P3-ORDER-TRACE-CREATE-" + SUFFIX, "create traceparent order")
+    trace_confirmed = order_action(trace_order["id"], "confirm", sales_token,
+                                   "SMOKE-P3-ORDER-TRACE-CONFIRM-" + SUFFIX, body={},
+                                   traceparent=TRACE_PARENT, label="traceparent confirm")
+    check_equal(trace_confirmed.get("status"), "CONFIRMED", "traceparent confirm status")
+    order_action(trace_order["id"], "cancel", sales_token,
+                 "SMOKE-P3-ORDER-TRACE-CANCEL-" + SUFFIX, body={},
+                 label="cancel traceparent order")
+    wait_for_log("erp-crm-sales", TRACE_ID, "Sales log for the fixed traceparent traceId")
+    wait_for_log("erp-inventory-mes", TRACE_ID, "Inventory log for the fixed traceparent traceId")
+
+    internal_body = {"requestId": "SMOKE-P3-INTERNAL-" + SUFFIX, "ownerType": "SALES_ORDER",
+                     "ownerId": 999999, "warehouseId": warehouse_1_id,
+                     "lines": [{"lineId": 1, "lineNo": 1, "itemId": mat_1_id, "quantity": "1"}]}
+    expect_error("POST", "/api/inventory/internal/inventory/reservations", 401,
+                 "AUTH_UNAUTHENTICATED", body=internal_body,
+                 label="internal reservation without a token")
+    expect_error("POST", "/api/inventory/internal/inventory/reservations", 403,
+                 "AUTH_FORBIDDEN", body=internal_body, token=tokens["warehouse"],
+                 idem="SMOKE-P3-INTERNAL-DENY-" + SUFFIX,
+                 label="warehouse token must not call internal reservation")
+    forged = ("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9."
+              "eyJpc3MiOiJtb3RvLWVycCIsImF1ZCI6WyJtb3RvLWVycCJdLCJzdWIiOiIxIiwiZXhwIjo5OTk5OTk5OTk5fQ."
+              "AAAA")
+    expect_error("POST", "/api/inventory/internal/inventory/reservations", 401,
+                 "AUTH_UNAUTHENTICATED", body=internal_body,
+                 token=forged, label="forged token on internal reservation")
+    check_equal(len(reservations_for("SMOKE-P3-INTERNAL-" + SUFFIX, sales_token)), 0,
+                "denied internal reservation must not create reservations")
+
+    for key, snapshot in base_stocks.items():
+        check_stock_snapshot(snapshot, key[0], key[1], sales_token, "final stock invariant",
+                             version_unchanged=False)
+
+    summary_text = ("assertions=" + str(ASSERTIONS) + " direct_orders_created=" + str(ORDERS_CREATED) +
+                    " contacts_created=" + str(CONTACTS_CREATED) +
+                    " opportunities_created=" + str(OPPORTUNITIES_CREATED) +
+                    " follow_ups_created=" + str(FOLLOW_UPS_CREATED) +
+                    " ac03_order=" + str(ac03_order["id"]) +
+                    " ac03_xid=present" +
+                    " fixed_trace=" + TRACE_ID)
+    state_lines = [
+        "suffix=" + SUFFIX,
+        "ac03_order_id=" + str(ac03_order["id"]),
+        "ac03_order_no=" + str(ac03_order["orderNo"]),
+        "ac03_xid=" + str(xid),
+        "ac03_trace_id=" + AC03_TRACE_ID,
+        "trace_id=" + TRACE_ID,
+        "confirm_order_id=" + str(confirm_order["id"]),
+        "insufficient_order_id=" + str(insufficient_order["id"]),
+        "convert_order_id=" + str(converted["id"]),
+        "concurrent_order_id=" + str(winner["id"]),
+    ]
+    descriptor = os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(state_lines) + "\n")
+    descriptor = os.open(SUMMARY, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(summary_text + "\n")
+    print("[smoke-p3] " + summary_text)
+
+
+def main():
+    try:
+        run()
+    except SmokeFailure as error:
+        if SWITCH_ENABLED and ADMIN_TOKEN:
+            try:
+                call("POST", "/api/sales/demo/at-failure", {"enabled": False}, token=ADMIN_TOKEN,
+                     label="finally disable AT failure switch")
+            except Exception:
+                print("[smoke-p3] WARN: could not disable the AT failure switch", file=sys.stderr)
+        print("[smoke-p3] assertions-so-far=" + str(ASSERTIONS), file=sys.stderr)
+        print("[smoke-p3] ERROR: " + str(error), file=sys.stderr)
+        raise SystemExit(1)
+    except Exception as error:
+        if SWITCH_ENABLED and ADMIN_TOKEN:
+            try:
+                call("POST", "/api/sales/demo/at-failure", {"enabled": False}, token=ADMIN_TOKEN,
+                     label="finally disable AT failure switch")
+            except Exception:
+                print("[smoke-p3] WARN: could not disable the AT failure switch", file=sys.stderr)
+        print("[smoke-p3] assertions-so-far=" + str(ASSERTIONS), file=sys.stderr)
+        print("[smoke-p3] ERROR: unexpected " + type(error).__name__, file=sys.stderr)
+        raise SystemExit(1)
+
+
+main()
+PY_P3
+
 log "checking application logs for generated passwords and authentication secrets"
 if compose logs --no-color 2>&1 | grep -qiE 'using generated security password|generated security password'; then
     fail "application logs contain a generated security password"
@@ -1815,8 +3280,8 @@ log "  consoles are loopback-only and internal ports are not published"
 log "checking published frontend and gateway bindings"
 for port in 5173 8080; do
     listeners="$(ss -ltn "sport = :$port")"
-    printf '%s\n' "$listeners" | grep -q '192\.168\.1\.2:'"$port" \
-        || fail "port $port is not bound to 192.168.1.2"
+    printf '%s\n' "$listeners" | grep -q '192\.168\.1\.20:'"$port" \
+        || fail "port $port is not bound to 192.168.1.20"
     printf '%s\n' "$listeners" | grep -q '10\.13\.13\.5:'"$port" \
         || fail "port $port is not bound to 10.13.13.5"
     if printf '%s\n' "$listeners" | awk 'NR > 1 {print $4}' | grep -qxE '(0\.0\.0\.0|\*|\[::\]):'"$port"; then
@@ -1826,6 +3291,7 @@ done
 log "  frontend 5173 and gateway 8080 listen only on the two VM addresses"
 
 p2_summary="$(cat "$SMOKE_P2_SUMMARY" 2>/dev/null || true)"
+p3_summary="$(cat "$SMOKE_P3_SUMMARY" 2>/dev/null || true)"
 cat <<EOF
 MotoERP smoke passed:
   frontend     http://$PRIMARY_ADDRESS:5173, http://$SECONDARY_ADDRESS:5173
@@ -1835,6 +3301,7 @@ MotoERP smoke passed:
   Nacos        7 configs readable, 6 applications registered in erp-local/MOTO_ERP
   MySQL        $mysql_version with 7 schemas
   P2           ${p2_summary:-not-run}
+  P3           ${p3_summary:-not-run}
   RocketMQ     real CLI send/receive and Proxy checks passed
   Seata        console page and login API passed on 127.0.0.1:7091
   Sentinel     real login/session/app API passed; six services visible
