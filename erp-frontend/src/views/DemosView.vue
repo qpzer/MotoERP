@@ -39,7 +39,7 @@ const stages = [
   { label: '登录、权限与基础资料', value: '阶段 2 · 已提供' },
   { label: 'CRM、销售订单与库存 AT', value: '阶段 3 · 前端已提供' },
   { label: '采购、发货与财务', value: '阶段 4 · 已提供' },
-  { label: '生产与看板', value: '阶段 5 · 后续' },
+  { label: '生产与看板', value: '阶段 5 · 已提供' },
   { label: '容错与演示手册', value: '阶段 6 · 后续' },
 ]
 </script>
@@ -50,8 +50,8 @@ const stages = [
       <div>
         <h1>中间件学习演示</h1>
         <p>
-          本页保留中间件观察入口。已提供登录权限、基础资料、CRM、销售订单、库存、采购和财务页面；
-          生产订单与业务看板仍属于后续阶段，本页不会伪造其结果。
+          本页保留中间件观察入口。已提供登录权限、基础资料、CRM、销售订单、库存、采购、财务、
+          生产订单和业务看板页面；实际可见范围取决于当前账号的后端权限。本页不会伪造业务结果。
         </p>
       </div>
       <ElTag type="info" effect="plain">阶段 1 学习入口</ElTag>
@@ -76,7 +76,7 @@ const stages = [
     </div>
 
     <ElCard class="roadmap-card">
-      <template #header>后续阶段入口</template>
+      <template #header>阶段进展</template>
       <ul class="roadmap-list">
         <li v-for="stage in stages" :key="stage.label">
           <span>{{ stage.label }}</span>

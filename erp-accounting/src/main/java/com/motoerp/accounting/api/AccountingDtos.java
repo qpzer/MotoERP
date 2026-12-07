@@ -31,6 +31,10 @@ public final class AccountingDtos {
                                   LocalDateTime createdAt, LocalDateTime updatedAt) {
     }
 
+    public record DashboardSummaryResponse(BigDecimal salesAmount, BigDecimal purchaseAmount,
+                                           BigDecimal receivableBalance, BigDecimal payableBalance) {
+    }
+
     public record SettlementRequest(
             @NotNull @DecimalMin(value = "0", inclusive = false) @Digits(integer = 16, fraction = 2)
             BigDecimal amount,

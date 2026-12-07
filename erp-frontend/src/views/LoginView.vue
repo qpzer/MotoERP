@@ -88,7 +88,7 @@ async function submit(): Promise<void> {
         <span class="login-mark">M</span>
         <div>
           <h1>MotoERP</h1>
-          <p>阶段 4 · 销售、采购、库存与财务</p>
+          <p>轻量 ERP · 生产与业务看板</p>
         </div>
       </div>
 

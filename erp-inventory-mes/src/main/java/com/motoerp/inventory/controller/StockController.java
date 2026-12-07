@@ -46,6 +46,7 @@ public class StockController {
     }
 
     @GetMapping("/summary")
+    @PreAuthorize("hasAnyAuthority('inventory:stock:read', 'dashboard:read')")
     public ResponseEntity<ApiResponse<StockSummaryResponse>> summary(
             @RequestParam(required = false) @Min(1) Long itemId,
             @RequestParam(required = false) @Min(1) Long warehouseId) {

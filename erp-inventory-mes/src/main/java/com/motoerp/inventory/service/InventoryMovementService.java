@@ -90,7 +90,7 @@ public class InventoryMovementService {
                     || reservation.getQuantity().compareTo(line.quantity()) != 0) {
                 throw BusinessException.conflict("INV_RESERVATION_CONFLICT", "销售预占内容与发货明细不一致");
             }
-            if (stocks.ship(line.itemId(), command.warehouseId(), line.quantity()) != 1) {
+            if (stocks.consumeReserved(line.itemId(), command.warehouseId(), line.quantity()) != 1) {
                 throw BusinessException.conflict("INV_STOCK_NOT_ENOUGH", "产品 " + line.itemCode() + " 在手或预占库存不足");
             }
             if (reservations.markConsumed(reservation.getId()) != 1) {

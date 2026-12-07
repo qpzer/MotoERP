@@ -35,6 +35,7 @@ import {
 } from '../utils/format'
 import { notifyApiError } from '../utils/notify'
 import {
+  bizTypeLabel,
   movementTypeLabel,
   movementTypeOptions,
   ownerTypeLabel,
@@ -770,7 +771,9 @@ function deltaClass(value: number): string {
             </ElTableColumn>
             <ElTableColumn prop="requestId" label="requestId" min-width="180" show-overflow-tooltip />
             <ElTableColumn label="来源业务" min-width="150">
-              <template #default="{ row }">{{ row.bizType }} #{{ row.bizId }}</template>
+              <template #default="{ row }">
+                {{ bizTypeLabel(row.bizType) }} #{{ row.bizId }}
+              </template>
             </ElTableColumn>
             <ElTableColumn label="产品" min-width="180">
               <template #default="{ row }">

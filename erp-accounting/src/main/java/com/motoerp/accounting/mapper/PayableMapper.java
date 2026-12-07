@@ -13,6 +13,12 @@ public interface PayableMapper extends BaseMapper<Payable> {
     @Select("SELECT * FROM fin_payable WHERE id = #{id} FOR UPDATE")
     Payable selectForUpdate(@Param("id") long id);
 
+    @Select("SELECT COALESCE(SUM(original_amount), 0) FROM fin_payable")
+    BigDecimal sumOriginalAmount();
+
+    @Select("SELECT COALESCE(SUM(original_amount - settled_amount), 0) FROM fin_payable")
+    BigDecimal sumBalance();
+
     @Update("""
             UPDATE fin_payable
                SET settled_amount = settled_amount + #{amount},

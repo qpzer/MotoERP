@@ -752,6 +752,7 @@ export SMOKE_LOGOUT_STATE="$TMP_DIR/logout-state"
 export SMOKE_P2_SUMMARY="$TMP_DIR/p2-summary"
 export SMOKE_P3_SUMMARY="$TMP_DIR/p3-summary"
 export SMOKE_P4_SUMMARY="$TMP_DIR/p4-summary"
+export SMOKE_P5_SUMMARY="$TMP_DIR/p5-summary"
 export SMOKE_P3_STATE="$TMP_DIR/p3-state"
 export SMOKE_COMPOSE_FILE="$COMPOSE_FILE"
 export SMOKE_PROJECT="$PROJECT"
@@ -1301,17 +1302,19 @@ def run():
                       {"crm:customer:write", "purchase:supplier:write", "mes:bom:write", "finance:read"},
                       {"inventory:item:menu", "inventory:warehouse:menu", "sales:order:menu", "purchase:order:menu"},
                       {"system:directory", "mes:directory"}, False),
-        "production": ("PRODUCTION", {"mes:bom:write"},
+        "production": ("PRODUCTION", {"mes:bom:write", "mes:order:read", "mes:order:write"},
                        {"crm:customer:write", "purchase:supplier:write", "inventory:item:write",
-                        "inventory:warehouse:write", "finance:read"},
-                       {"mes:bom:menu"}, {"system:directory", "crm:customer:menu", "purchase:supplier:menu",
-                                          "inventory:item:menu"}, False),
-        "finance": ("FINANCE", {"finance:read", "finance:write"},
+                        "inventory:warehouse:write", "finance:read", "dashboard:read"},
+                       {"mes:bom:menu", "mes:order:menu"},
+                       {"system:directory", "crm:customer:menu", "purchase:supplier:menu",
+                        "inventory:item:menu", "dashboard:menu"}, False),
+        "finance": ("FINANCE", {"finance:read", "finance:write", "dashboard:read"},
                     {"crm:customer:write", "purchase:supplier:write", "inventory:item:write",
-                     "inventory:warehouse:write", "mes:bom:write", "sales:shipment:write", "purchase:receipt:write"},
-                    {"workspace:menu", "finance:directory", "finance:menu"},
+                     "inventory:warehouse:write", "mes:bom:write", "sales:shipment:write",
+                     "purchase:receipt:write", "mes:order:read", "mes:order:write"},
+                    {"workspace:menu", "finance:directory", "finance:menu", "dashboard:menu"},
                     {"system:directory", "crm:customer:menu", "purchase:supplier:menu",
-                     "inventory:item:menu", "mes:bom:menu"}, False),
+                     "inventory:item:menu", "mes:bom:menu", "mes:order:menu"}, False),
     }
     for name, rule in rules.items():
         role, required_auth, forbidden_auth, required_menus, forbidden_menus, forbid_system = rule
@@ -1324,8 +1327,9 @@ def run():
         for key in ("id", "username", "roles", "authorities", "menus"):
             if me.get(key) != data["user"].get(key):
                 raise SmokeFailure(name + " /me does not match the login profile field " + key)
-    if node_codes(account_profiles["finance"]["menus"]) != {"workspace:menu", "finance:directory", "finance:menu"}:
-        raise SmokeFailure("finance should see workspace and finance menus")
+    if node_codes(account_profiles["finance"]["menus"]) != {"workspace:menu", "finance:directory",
+                                                             "finance:menu", "dashboard:menu"}:
+        raise SmokeFailure("finance should see workspace, finance and dashboard menus")
 
     wrong_password = secrets.token_urlsafe(24)
     wrong = expect_error("POST", "/api/auth/login", 401, "AUTH_INVALID_CREDENTIALS",
@@ -1355,7 +1359,8 @@ def run():
                            label="admin permission tree")
     permission_codes = node_codes(permission_tree)
     for code in ("workspace:menu", "system:directory", "system:user:menu", "system:role:menu",
-                 "crm:customer:menu", "purchase:supplier:menu", "inventory:item:menu", "mes:bom:menu"):
+                 "crm:customer:menu", "purchase:supplier:menu", "inventory:item:menu", "mes:bom:menu",
+                 "mes:order:menu", "mes:order:read", "mes:order:write", "dashboard:menu", "dashboard:read"):
         if code not in permission_codes:
             raise SmokeFailure("permission tree is missing " + code)
     permission_node = find_node(permission_tree, "crm:customer:read")
@@ -3232,6 +3237,10 @@ log "checking P4 sales, purchase, accounting recovery and RocketMQ resilience"
 [ -x "$ROOT_DIR/scripts/p4-smoke.sh" ] || fail "scripts/p4-smoke.sh is missing or not executable"
 "$ROOT_DIR/scripts/p4-smoke.sh"
 
+log "checking P5 production orders, cancellation, stock rollback and dashboard consistency"
+[ -x "$ROOT_DIR/scripts/p5-smoke.sh" ] || fail "scripts/p5-smoke.sh is missing or not executable"
+"$ROOT_DIR/scripts/p5-smoke.sh"
+
 log "checking RocketMQ with real CLI send and receive"
 [ -x "$ROOT_DIR/scripts/rocketmq-smoke.sh" ] || fail "scripts/rocketmq-smoke.sh is missing or not executable"
 "$ROOT_DIR/scripts/rocketmq-smoke.sh"
@@ -3309,6 +3318,7 @@ log "  frontend 5173 and gateway 8080 listen only on the two VM addresses"
 p2_summary="$(cat "$SMOKE_P2_SUMMARY" 2>/dev/null || true)"
 p3_summary="$(cat "$SMOKE_P3_SUMMARY" 2>/dev/null || true)"
 p4_summary="$(cat "$SMOKE_P4_SUMMARY" 2>/dev/null || true)"
+p5_summary="$(cat "$SMOKE_P5_SUMMARY" 2>/dev/null || true)"
 cat <<EOF
 MotoERP smoke passed:
   frontend     http://$PRIMARY_ADDRESS:5173, http://$SECONDARY_ADDRESS:5173
@@ -3320,6 +3330,7 @@ MotoERP smoke passed:
   P2           ${p2_summary:-not-run}
   P3           ${p3_summary:-not-run}
   P4           ${p4_summary:-not-run}
+  P5           ${p5_summary:-not-run}
   RocketMQ     real CLI send/receive and Proxy checks passed
   Seata        console page and login API passed on 127.0.0.1:7091
   Sentinel     real login/session/app API passed; six services visible

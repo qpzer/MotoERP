@@ -56,7 +56,7 @@ function retryProfile(): void {
     <aside class="app-sidebar">
       <div class="brand-block">
         <span class="brand-name">MotoERP</span>
-        <span class="brand-caption">阶段 4 · 销售、采购、库存与财务</span>
+        <span class="brand-caption">轻量 ERP · 生产与业务看板</span>
       </div>
       <div class="sidebar-scroll">
         <AppMenu :menus="auth.menus" />
@@ -133,7 +133,7 @@ function retryProfile(): void {
     >
       <div class="brand-block drawer-brand">
         <span class="brand-name">MotoERP</span>
-        <span class="brand-caption">阶段 4 · 销售、采购、库存与财务</span>
+        <span class="brand-caption">轻量 ERP · 生产与业务看板</span>
       </div>
       <AppMenu :menus="auth.menus" @navigate="drawerOpen = false" />
     </ElDrawer>

@@ -40,6 +40,22 @@ const reservationTypes: Record<string, TagType> = {
   RELEASED: 'info',
 }
 
+const productionOrderLabels: Record<string, string> = {
+  DRAFT: '草稿',
+  RELEASED: '已下达',
+  IN_PROGRESS: '生产中',
+  COMPLETED: '已完成',
+  CANCELLED: '已取消',
+}
+
+const productionOrderTypes: Record<string, TagType> = {
+  DRAFT: 'info',
+  RELEASED: 'primary',
+  IN_PROGRESS: 'warning',
+  COMPLETED: 'success',
+  CANCELLED: 'danger',
+}
+
 const purchaseOrderLabels: Record<string, string> = {
   DRAFT: '草稿',
   APPROVED: '已审批',
@@ -110,6 +126,12 @@ const ownerTypeLabels: Record<string, string> = {
   MANUFACTURING_ORDER: '生产订单',
 }
 
+const bizTypeLabels: Record<string, string> = {
+  SALES_SHIPMENT: '销售发货',
+  PURCHASE_RECEIPT: '采购收货',
+  MANUFACTURING_ORDER: '生产订单',
+}
+
 function labelOf(map: Record<string, string>, value: string): string {
   return map[value] ?? value
 }
@@ -140,6 +162,14 @@ export function reservationStatusLabel(value: string): string {
 
 export function reservationStatusType(value: string): TagType {
   return typeOf(reservationTypes, value, 'info')
+}
+
+export function productionOrderStatusLabel(value: string): string {
+  return labelOf(productionOrderLabels, value)
+}
+
+export function productionOrderStatusType(value: string): TagType {
+  return typeOf(productionOrderTypes, value, 'info')
 }
 
 export function purchaseOrderStatusLabel(value: string): string {
@@ -184,6 +214,10 @@ export function movementTypeLabel(value: string): string {
 
 export function ownerTypeLabel(value: string): string {
   return labelOf(ownerTypeLabels, value)
+}
+
+export function bizTypeLabel(value: string): string {
+  return labelOf(bizTypeLabels, value)
 }
 
 export function movementTypeOptions(): Array<{ label: string; value: string }> {

@@ -22,8 +22,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 @Component
 @ConditionalOnProperty(name = "erp.demo.enabled", havingValue = "true", matchIfMissing = true)
@@ -72,6 +74,7 @@ public class DemoAccountInitializer implements ApplicationRunner {
         });
 
         Map<String, Long> permissionIds = new HashMap<>();
+        Set<String> insertedPermissions = new HashSet<>();
         for (PermissionCatalog.Seed seed : PermissionCatalog.PERMISSIONS) {
             SysPermission permission = permissions.selectOne(Wrappers.<SysPermission>lambdaQuery()
                     .eq(SysPermission::getCode, seed.code()));
@@ -84,6 +87,7 @@ public class DemoAccountInitializer implements ApplicationRunner {
                 permission.setSort(seed.sort());
                 permission.setParentId(seed.parentCode() == null ? null : permissionIds.get(seed.parentCode()));
                 permissions.insert(permission);
+                insertedPermissions.add(seed.code());
             } else {
                 Long parentId = seed.parentCode() == null ? null : permissionIds.get(seed.parentCode());
                 if (!java.util.Objects.equals(permission.getParentId(), parentId)) {
@@ -97,7 +101,8 @@ public class DemoAccountInitializer implements ApplicationRunner {
         Map<String, Long> roleIds = new HashMap<>();
         accounts.forEach((username, roleCode) -> {
             SysRole role = roles.selectOne(Wrappers.<SysRole>lambdaQuery().eq(SysRole::getCode, roleCode));
-            if (role == null) {
+            boolean createdRole = role == null;
+            if (createdRole) {
                 role = new SysRole();
                 role.setCode(roleCode);
                 role.setName(roleName(roleCode));
@@ -107,9 +112,10 @@ public class DemoAccountInitializer implements ApplicationRunner {
             }
             roleIds.put(roleCode, role.getId());
             long roleId = role.getId();
+            Set<String> grantedCodes = PermissionCatalog.ROLE_GRANTS.getOrDefault(roleCode, Set.of());
             PermissionCatalog.PERMISSIONS.stream()
-                    .filter(seed -> roleCode.equals("ADMIN")
-                            || PermissionCatalog.ROLE_GRANTS.getOrDefault(roleCode, java.util.Set.of()).contains(seed.code()))
+                    .filter(seed -> roleCode.equals("ADMIN") || grantedCodes.contains(seed.code()))
+                    .filter(seed -> createdRole || insertedPermissions.contains(seed.code()))
                     .forEach(seed -> ensureRolePermission(roleId, permissionIds.get(seed.code())));
         });
 

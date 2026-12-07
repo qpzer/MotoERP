@@ -318,3 +318,11 @@ Outbox 解决业务提交与消息发送之间的原子性，Inbox 和业务唯�
 - 发货/收货 API 返回 202 和 `PROCESSING`；最终结果只由事件更新。旧指令结果通过当前指令指针识别，不覆盖新指令终态。会计按完成事件金额快照入账，核销使用行锁、版本和余额条件更新。
 - P4 权限细分：`sales:shipment:write` 和 `purchase:receipt:write` 授予 WAREHOUSE；SALES/PURCHASE 保留各自订单维护权限，FINANCE 使用 `finance:read/write` 和 `/finance` 菜单。Gateway 对无实例、超时等异常也输出统一错误和有效 traceId。
 - `scripts/rocketmq-event-tool.sh` 是受控 VM 内的演示工具，读取所属 Schema 的 Outbox 或 DLQ 原消息，不提供公开库存写入接口。`scripts/p4-smoke.sh` 覆盖 AC-02、AC-04、AC-05 及失败/重投/DLQ，但会写入验收数据、停启会计并短暂暂停 MySQL，只能在演示 VM 执行。
+
+## 16. 阶段 5 实现约束
+
+- 生产订单、BOM 数量快照、预占、库存和流水均归 `erp-inventory-mes`，下达、取消、领料和完工各自只使用一个本地事务，不引入 Seata AT 或 RocketMQ。订单行锁、库存条件更新和流水唯一约束共同保证状态与数量一致。
+- 创建草稿时保存所选生效 BOM 的版本；下达时重新校验 BOM 生效状态并复制材料数量。后续领料和完工只使用材料快照，不随 BOM 变更重算。领料为整单，完工数量等于订单计划数量，首版不支持部分领料、部分完工或成本核算。
+- `PRODUCTION` 角色新增 `mes:order:menu/read/write`；库存查询继续复用 `inventory:stock:read`，不新增公开库存增减接口。前端生产页通过 `/api/mes/**`，库存页通过分页流水和预占查询追踪生产结果。
+- `FINANCE` 角色新增 `dashboard:menu/read`；管理员仍由权限服务获得完整目录。会计服务的 `GET /api/accounting/dashboard/summary` 只聚合本 Schema 的应收/应付原始金额和未核销余额，不跨 Schema Join。前端另行调用已存在的 `GET /api/inventory/stocks/summary` 取得库存数量，该汇总端点允许 `inventory:stock:read` 或 `dashboard:read`，而库存明细、预占和流水仍要求 `inventory:stock:read`。任一数据块失败必须显示错误，不能用零或其他模块的缓存冒充最新值。
+- 看板销售/采购金额口径分别为已实际完成销售出库/采购入库并生成的应收/应付原始金额，不表示订单签订金额、现金收入/支出或利润。库存量是不同产品数量的算术合计，不是库存估值；页面明确展示口径。

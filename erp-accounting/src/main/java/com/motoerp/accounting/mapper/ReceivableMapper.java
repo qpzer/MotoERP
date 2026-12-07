@@ -13,6 +13,12 @@ public interface ReceivableMapper extends BaseMapper<Receivable> {
     @Select("SELECT * FROM fin_receivable WHERE id = #{id} FOR UPDATE")
     Receivable selectForUpdate(@Param("id") long id);
 
+    @Select("SELECT COALESCE(SUM(original_amount), 0) FROM fin_receivable")
+    BigDecimal sumOriginalAmount();
+
+    @Select("SELECT COALESCE(SUM(original_amount - settled_amount), 0) FROM fin_receivable")
+    BigDecimal sumBalance();
+
     @Update("""
             UPDATE fin_receivable
                SET settled_amount = settled_amount + #{amount},

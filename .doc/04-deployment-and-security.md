@@ -543,3 +543,14 @@ docker compose --env-file deploy/compose/.env -p moto-erp \
 - **异常关机与恢复**：11:25 VM 重启后，RocketMQ `timermetrics` 和 `.bak` 均因截断产生 `JSONException: unclosed.str`，Broker 以 253 重启。保留损坏文件副本后，以同版本 `TimerMetrics` 类验证修复内容，只恢复原 `dataVersion` 和空的延迟消息统计映射，没有删除或重建消息存储卷。Broker、Proxy 恢复健康，Topic、消费位点、原消息及后续完整 P4 故障链均实际可用；临时备份和诊断文件未纳入交付物。关停 VM 前仍必须按第 10 节正常停止应用和中间件。
 - **OOM 与资源**：内核确认 Purchase 曾在 384 MiB 上限发生 cgroup OOM，Accounting 原用量也接近上限，二者现均使用 **512 MiB**，JVM 堆和 Metaspace 参数不变。调整后至最终验收结束内核无新增 OOM；最终所有 16 个容器 healthy 且当前 `OOMKilled=false`，`MemAvailable` 约 **3668 MiB**，Swap 使用 **0**，根盘剩余约 **51 GiB**。历史容器重启计数包含 VM 重启和故障操作，不将其伪装为全程零重启。
 - **交付边界**：RocketMQ CLI/Proxy、Seata Console、Sentinel 登录、双地址入口及端口收敛均再次通过。验收历史和刻意产生的冲突 DLQ 保留用于追踪；临时浏览器驱动、运行库、截图、日志与修复工具已清理。P5 的生产订单和看板未提前实现。
+
+## 18. 阶段 5 部署验收记录
+
+- **构建与部署**：`./mvnw -B clean verify` 全反应堆成功；仓库没有测试源码，Maven 的 “No tests to run” 不代表单元测试通过。`ERP_MAVEN_MODE=verify ./scripts/start.sh` 退出码 0。修正前端过期阶段文案后，宿主 `npm run build` 成功（1775 模块），前端镜像内构建也通过；最终 16 个容器全部 healthy。
+- **生产与看板边界**：生产订单支持创建/编辑/下达/取消/整单领料/整单完工；下达复制 BOM 材料快照，预占、释放、消耗和完整流水均在 `erp-inventory-mes` 本地事务内完成，不写 Outbox、RocketMQ 或财务记录。会计看板只聚合本 Schema 应收应付原始金额和未核销余额，库存看板通过库存服务汇总 API 组合，不跨 Schema Join，不计算利润或成本。
+- **权限与 seed**：`PRODUCTION` 新增 `mes:order:menu/read/write`，`FINANCE` 新增 `dashboard:menu/read`。库存汇总允许 `inventory:stock:read` 或 `dashboard:read`，库存明细分页、预占和流水仍只要求 `inventory:stock:read`。`DemoAccountInitializer` 对已有固定角色只增量授权本次新插入的权限，新角色获得完整目录；不回补管理员手动撤销的 grant，也不改动自定义角色。
+- **专项冒烟**：首次独立执行 `./scripts/p5-smoke.sh` 退出码 0，完成 153 个真实请求和 1107 项断言，覆盖权限、创建/编辑、幂等、版本冲突、并发下达、BOM 换版快照、取消、领料、完工、库存不足整单回滚、Outbox/财务无新增、看板对账以及分页筛选排序。
+- **真实 UI**：Chrome 157 完成 122 项断言、0 失败。主订单 `MO-20261207-3AF7201E`（id 8）使用 FG-001/WH-001、数量 1、BOM V1，经页面创建→下达→领料→完工；材料 MAT-001=2、MAT-002=1，下达预占 +2/+1，领料在手及预占各 -2/-1，完工 FG-001 在手 +1，形成 5 条流水和两条 CONSUMED 预占。FINANCE 看板四项财务和三项库存均与同源 API 一致；库存明细 API 403、summary 200；FINANCE 与 SALES 的生产页面/API 越权均为 403。无 pageerror、console error 或意外 HTTP 错误，只有两次预期 403 探测；中文、横向滚动和固定操作列已截图复核。
+- **最终全量回归**：`./scripts/smoke.sh` 退出码 0；P2 完成 181 个请求，P3 完成 549 项断言，P4 完成 103 个请求、421 项断言，P5 完成 150 个请求、1090 项断言。AC-02/03/04/05/06、会计停启恢复、MySQL 暂停恢复、事件重放/DLQ、RocketMQ 实际收发、Seata/Sentinel 控制台、双地址、CORS、7 个 Schema、无物理外键、最小权限、日志脱敏、私钥隔离和端口收敛均通过。
+- **资源与迁移**：最终 16 个容器 healthy，当前所有容器 `OOMKilled=false`；13:30 部署以来内核无新增 OOM。`MemAvailable=3654148 kB`（约 3569 MiB），Swap 已用 73380 kB（约 71.7 MiB），根盘 115 GiB、剩余约 49 GiB。Seata `RestartCount=2` 是历史保留，不将全部中间件概括为零重启。migration 最高版本仍为 System V1、Sales V4、Purchase V3、Inventory V7、Accounting V2，无新增 migration。
+- **交付与清理**：UI 验收产生的完成/取消记录按不物理删除约束保留，无残留未释放预占；临时运行库、驱动、profile、截图和报告均已清理，未纳入 Git。阶段 6 尚未开始，`scripts/reset-demo.sh` 和 `06-demo-runbook.md` 仍不存在。

@@ -25,6 +25,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '工作台' },
       },
       {
+        path: 'dashboard',
+        name: 'dashboard',
+        component: () => import('../views/DashboardView.vue'),
+        meta: { title: '业务看板', permission: 'dashboard:read' },
+      },
+      {
         path: 'users',
         name: 'users',
         component: () => import('../views/UsersView.vue'),
@@ -71,6 +77,12 @@ const routes: RouteRecordRaw[] = [
         name: 'boms',
         component: () => import('../views/BomsView.vue'),
         meta: { title: 'BOM 管理', permission: 'mes:bom:read' },
+      },
+      {
+        path: 'production-orders',
+        name: 'production-orders',
+        component: () => import('../views/ProductionOrdersView.vue'),
+        meta: { title: '生产订单', permission: 'mes:order:read' },
       },
       {
         path: 'contacts',

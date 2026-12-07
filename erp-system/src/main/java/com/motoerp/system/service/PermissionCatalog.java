@@ -56,10 +56,15 @@ public final class PermissionCatalog {
             new Seed("mes:bom:menu", "BOM 管理", "MENU", "/boms", 41, "mes:directory"),
             new Seed("mes:bom:read", "查看 BOM", "ACTION", null, 0, "mes:bom:menu"),
             new Seed("mes:bom:write", "维护 BOM", "ACTION", null, 0, "mes:bom:menu"),
+            new Seed("mes:order:menu", "生产订单", "MENU", "/production-orders", 42, "mes:directory"),
+            new Seed("mes:order:read", "查看生产订单", "ACTION", null, 0, "mes:order:menu"),
+            new Seed("mes:order:write", "维护生产订单", "ACTION", null, 0, "mes:order:menu"),
             new Seed("finance:directory", "财务管理", "DIRECTORY", null, 50, null),
             new Seed("finance:menu", "应收应付", "MENU", "/finance", 51, "finance:directory"),
             new Seed("finance:read", "查看财务", "ACTION", null, 0, "finance:menu"),
             new Seed("finance:write", "收付款核销", "ACTION", null, 0, "finance:menu"),
+            new Seed("dashboard:menu", "经营看板", "MENU", "/dashboard", 52, "finance:directory"),
+            new Seed("dashboard:read", "查看看板", "ACTION", null, 0, "dashboard:menu"),
             new Seed("demo:fault:write", "AT 故障演示", "ACTION", null, 0, null),
             new Seed("demo:stock:write", "演示期初库存初始化", "ACTION", null, 0, null)
     );
@@ -84,9 +89,11 @@ public final class PermissionCatalog {
                     "inventory:warehouse:read", "inventory:warehouse:write", "inventory:stock:menu",
                     "inventory:stock:read"),
             "PRODUCTION", Set.of("workspace:menu", "mes:directory", "mes:bom:menu", "mes:bom:read",
-                    "mes:bom:write", "inventory:item:read", "inventory:warehouse:read", "inventory:directory",
+                    "mes:bom:write", "mes:order:menu", "mes:order:read", "mes:order:write",
+                    "inventory:item:read", "inventory:warehouse:read", "inventory:directory",
                     "inventory:stock:menu", "inventory:stock:read"),
-            "FINANCE", Set.of("workspace:menu", "finance:directory", "finance:menu", "finance:read", "finance:write")
+            "FINANCE", Set.of("workspace:menu", "finance:directory", "finance:menu", "finance:read",
+                    "finance:write", "dashboard:menu", "dashboard:read")
     );
 
     private PermissionCatalog() {

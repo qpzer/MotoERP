@@ -637,8 +637,14 @@ IN_PROGRESS ──完工───────────────> COMPLETED
 - `ACTIVE` BOM 不直接修改；需要变更时创建新版本。
 - 同一产品至多一个 `ACTIVE` BOM。激活新版本时若已有生效版本，返回 409 并要求先显式作废旧版本，服务不会自动作废历史版本；`OBSOLETE` 保留历史，不提供物理删除。激活事务先锁定读取目标 BOM，再锁定对应产品行，之后才建立一致性读快照检查其他生效版本，避免并发激活共享旧快照；同产品竞争激活时一个成功，另一个返回 `MES_BOM_ACTIVE_EXISTS`。
 - 草稿可通过所属 BOM 的本地事务整体替换物料行，不提供独立明细删除接口。生效时再次校验产品/组件状态、类型、数量、重复行和至少一行约束。
-- 下达后组件清单来自 `mes_production_material` 快照，不再受 BOM 后续变更影响。
-- `COMPLETED`、`CANCELLED` 为终态。
+- 草稿只保存 `bom_id/bom_version`、产品、仓库和计划数量，尚未保存材料行；只有草稿可以修改，修改必须携带当前 `version`。
+- 下达时锁定生产订单，校验原 BOM 为 `ACTIVE`，且 `bom_id`、产品、版本归属一致；校验产品、仓库及组件目标。每个材料快照的 `required_qty = mes_bom_line.quantity * planned_qty`，`issued_qty = 0`；数量乘积必须精确到 3 位小数且不超出 `DECIMAL(18,3)`，不能四舍五入隐藏误差。
+- 下达后组件清单及数量来自 `mes_production_material` 快照，不再读取或重算 BOM；BOM 作废、新版本和产品/BOM 后续编辑不得改写已下达快照，也不得阻止已下达订单领料和完工。产品与仓库只停用不删除，历史引用始终可解析。
+- 下达在一个本地事务内创建全部材料快照、`RESERVED` 预占及 `PRODUCTION_RESERVE` 流水；任一组件不可用或数量不足，整单回滚且生产订单仍为草稿。
+- 草稿取消不操作库存。已下达未领料取消时，锁定并逐行校验预占来源、产品、仓库和数量，将整组预占改为 `RELEASED`，同时减少预占量并追加 `PRODUCTION_RELEASE` 流水；生产中及终态不能取消。
+- 整单领料时校验全部材料快照与预占一致，逐行减少在手量和预占量，将预占改为 `CONSUMED`、`issued_qty` 改为 `required_qty`，追加 `PRODUCTION_ISSUE` 流水，并将订单改为 `IN_PROGRESS`。任一行失败整单回滚。
+- 整单完工前校验所有材料已足额领用、预占均已消耗；为产成品库存行增加 `planned_qty`，追加一行 `PRODUCTION_COMPLETE` 流水，并将订单改为 `COMPLETED`。生产操作不写 Outbox、不发送 MQ、不生成财务凭证。
+- `COMPLETED`、`CANCELLED` 为终态。所有状态操作先锁定本订单并检查当前 `version`，再使用包含原状态和版本的条件更新；不同幂等键的重复操作仍返回 409，不能静默成功。
 
 ### 3.5 库存预占与财务单据
 
@@ -677,13 +683,14 @@ on_hand_qty - reserved_qty >= 0
 | 生产领料 | `-qty` | `-qty` | `CONSUMED` |
 | 生产完工 | `+qty` | 0 | 无 |
 
-每个操作在同一本地事务中完成全部库存行、预占行和流水写入。任何一行失败，整个操作回滚。
+每个操作在同一本地事务中完成全部库存行、预占行和流水写入。任何一行失败，整个操作回滚。生产预占使用 `owner_type=MANUFACTURING_ORDER`；四类生产流水的 `biz_type=MANUFACTURING_ORDER`、`biz_id=生产订单.id`。预占、释放、领料流水的 `biz_line_id=mes_production_material.id`，行号取材料行号；完工流水没有业务行来源，`biz_line_id=NULL`、行号固定为 1。
 
 ### 4.3 库存请求身份
 
 - 销售预占 `requestId`：`SO-CONFIRM:{salesOrderId}`。
 - 销售释放 `requestId`：`SO-CANCEL:{salesOrderId}`。
-- 生产预占、释放、领料和完工分别使用带生产订单 ID 和动作的稳定请求号。
+- 生产预占 `requestId`：`MO-RELEASE:{productionOrderId}`；释放：`MO-CANCEL:{productionOrderId}`；领料：`MO-ISSUE:{productionOrderId}`；完工：`MO-COMPLETE:{productionOrderId}`。请求号由服务端根据已创建订单 ID 和动作生成，不接受客户端指定，也不使用 `Idempotency-Key` 代替。
+- 生产操作只有一个状态迁移成功；相同幂等键重放返回首次响应，新幂等键的重复操作被状态机拒绝。若事务失败则库存、预占、材料和流水整体回滚，客户端可用原幂等键重试。
 - 异步出库/入库使用命令事件的 `eventId` 作为 `requestId`，重投不会改变。
 - 每个请求内以订单行号区分流水，唯一约束阻止同一条消息重复产生库存效果。
 
@@ -807,6 +814,14 @@ POST           /api/mes/production-orders/{id}/complete
 POST           /api/mes/production-orders/{id}/cancel
 ```
 
+生产订单请求及响应约定：
+
+- 创建请求为 `{productItemId, warehouseId, plannedQty, bomId}`；`plannedQty` 必须大于 0 且符合 `DECIMAL(18,3)`。服务端根据所选 `ACTIVE` BOM 保存 `bom_version`，校验产品归属，生成 `MO-{yyyyMMdd}-{8 位大写十六进制随机后缀}` 单号，返回 201。更新只允许草稿，请求增加当前 `version`；更新沿用幂等组件，避免重试覆盖新修改。
+- 列表使用 `page/size`，支持 `keyword`（单号及产品编码/名称）、`status`、`productItemId`、`warehouseId`，`sort` 白名单为 `createdAt/updatedAt/orderNo/plannedQty/status` 搭配 `asc/desc`，默认 `createdAt,desc`。读取需要 `mes:order:read`，创建、修改和状态操作需要 `mes:order:write`。
+- 响应包含订单 ID/单号、产品及仓库 ID/编码/名称、单位、`plannedQty/bomId/bomVersion/status/version/createdAt/updatedAt` 和 `materials`。材料行包含 `id/lineNo/componentItemId/componentCode/componentName/unit/requiredQty/issuedQty`；草稿的 `materials` 为空数组，不能用实时 BOM 冒充已保存快照。
+- 下达、取消、领料、完工的请求体均为 `{version}`，且必须有 `Idempotency-Key`；操作名分别为 `MES_PRODUCTION_RELEASE/CANCEL/ISSUE/COMPLETE`，成功同步返回最新完整订单。创建及更新操作名为 `MES_PRODUCTION_CREATE/UPDATE`。首次创建 201，同键重放创建 200；状态操作重放 200。
+- 草稿或已下达订单的库存查询、领料、完工不改变请求体和材料快照。前端可通过 `bizType=MANUFACTURING_ORDER&bizId={生产订单.id}` 查询库存流水，通过相同 `ownerType/ownerId` 查询预占；不需要开放跨服务查询或通用库存调整接口。
+
 不提供任意产品、数量或来源的公开库存增减接口。服务间预占及主数据校验接口：
 
 ```text
@@ -833,7 +848,9 @@ GET            /api/accounting/settlements
 GET            /api/accounting/dashboard/summary
 ```
 
-会计看板的销售/采购金额按已完成出库/入库形成的应收应付原始金额统计，并明确标注统计口径。前端组合库存服务汇总接口展示库存数量，不计算利润。
+`GET /api/accounting/dashboard/summary` 要求 `dashboard:read`，响应为 `{salesAmount,purchaseAmount,receivableBalance,payableBalance}`。前两项分别汇总 `fin_receivable.original_amount`、`fin_payable.original_amount`，后两项分别汇总 `original_amount-settled_amount`；无记录时各项为 0。金额单位为人民币元，不使用浮点数在前端重新累加。
+
+销售/采购金额只代表实际完成出库/入库后产生的应收/应付原始金额，不表示订单签订金额或现金收支；未核销余额包含 `OPEN/PARTIALLY_SETTLED`，结清记录贡献 0。前端另行调用 `GET /api/inventory/stocks/summary` 组合库存服务返回的在手、预占及可用数量，不跨 Schema Join，不计算无成本依据的利润或库存估值。库存**汇总**端点允许 `inventory:stock:read` 或 `dashboard:read`，使财务角色能够完成看板；库存明细分页、预占和流水仍只允许 `inventory:stock:read`，不能因看板权限而放行。两部分各自显示加载和错误状态；两种汇总权限均无时只展示会计数据并明确提示。
 
 ## 6. 事件契约
 
