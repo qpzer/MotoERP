@@ -263,6 +263,7 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 - Nacos/Seata：使用与所锁定版本匹配的官方 SQL，保存于各自版本化初始化目录；Nacos 3.1.1 的 10 张表和 Seata 2.5.0 的 5 张表已在 MySQL 9.7.4 完整执行并通过重启持久化检查。
 - 业务表：由各服务自己的 Flyway 11.14.1 migration 创建。P2 已从当时的空业务 Schema 完整迁移，最终版本为 System `V1`、Sales `V3`、Purchase `V2`、Inventory/MES `V4`、Accounting `V2`；Sales/Inventory 早期 `undo_log`、Inbox migration 保持原样，不修改已执行 SQL，幂等追溯索引通过增量 migration 添加。
 - P3 新增并实际应用 Inventory `V5__inventory_stock_reservation_index.sql`，把预占请求单列唯一改为 `(request_id, owner_line_id)` 联合唯一，保留业务来源行唯一约束，不添加冗余的 `request_id` 单列索引。其余 Schema 版本保持 System `V1`、Sales `V3`、Purchase `V2`、Accounting `V2`。
+- P4 新增并实际应用 Sales `V4__outbox_message_key.sql`、Purchase `V3__outbox_message_key.sql`、Inventory `V6__outbox_message_key.sql`，固定持久化消息 Key。Inventory `V7__inventory_instruction_line_index.sql` 将发货/收货流水的表达式唯一键限定为“业务类型 + 指令 ID + 动作 + 行号”，允许多行流水且阻止重复库存效果。当前最高版本为 System `V1`、Sales `V4`、Purchase `V3`、Inventory/MES `V7`、Accounting `V2`。
 - P2 的五个业务 Schema 已分别使用对应最小权限账号完成事务内 `INSERT/SELECT/UPDATE/DELETE` 探针并回滚，确认无提交残留；API 真实 CRUD 由 System、CRM、Purchase、Inventory/MES 接口验收，Accounting 的财务业务接口仍属 P4。
 - `undo_log`：由 `erp-crm-sales` 和 `erp-inventory-mes` 的迁移分别创建在 `erp_sales`、`erp_inventory`。
 - 演示数据：独立于 Schema migration，使用 `scripts/init-demo.sh` 显式调用认证 API；不得隐式插入演示订单、流水或财务事件。
@@ -356,7 +357,7 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 
 ### 9.3 资源预算与实测
 
-以下为当前 Compose 实际 `mem_limit` 合计，不等于实测 RSS；实测占用低于上限。VM 为 4 vCPU、10 GiB 内存和 120 GiB 虚拟盘。P3 两次内核日志确认 System 在 320 MiB 上限发生 cgroup OOM，因此只将 System 调至 448 MiB，保留原 JVM 堆、Metaspace 和直接内存参数，其余组件限额不变：
+以下为当前 Compose 实际 `mem_limit` 合计，不等于实测 RSS。VM 为 4 vCPU、10 GiB 内存和 120 GiB 虚拟盘。P3 两次内核日志确认 System 在 320 MiB 上限发生 cgroup OOM，因此将 System 调至 448 MiB。P4 真实 UI 验收时内核又确认 Purchase 在 384 MiB 上限被 cgroup OOM 杀死（Java 进程 `anon-rss` 约 378 MiB），Accounting 也接近原 384 MiB 上限；因此将 Purchase、Accounting 均调至 512 MiB。所有服务的 JVM 堆、Metaspace 和直接内存参数保持原值，增加的是类加载、线程及进程原生内存余量：
 
 | 资源组 | Compose 内存上限 | 说明 |
 | --- | ---: | --- |
@@ -364,9 +365,9 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 | Nacos | 768 MiB（reservation 512 MiB） | JVM `-Xms448m -Xmx448m` |
 | Seata TC + Console | 640 + 320 MiB | TC JVM `-Xmx384m`；Console 独立容器 `-Xmx192m` |
 | RocketMQ 全组件 | 1280 MiB | NameServer 256 + Broker 640 + Proxy 384 |
-| 6 个应用服务 | 2624 MiB | gateway 384、system 448、sales 512、purchase 384、inventory 512、accounting 384；System 保持 `-Xmx128m`、Metaspace 128 MiB，增加的是进程原生内存余量 |
+| 6 个应用服务 | 2880 MiB | gateway 384、system 448、sales 512、purchase 512、inventory 512、accounting 512；堆参数不变 |
 | Redis、Sentinel、Nginx | 544 MiB | Redis 160、Sentinel 288、Nginx 96 |
-| 合计 | 6944 MiB | 另需为 Ubuntu、SSH、Docker 预留主机内存 |
+| 合计 | 7200 MiB | 另需为 Ubuntu、SSH、Docker 预留主机内存 |
 
 扩容前最终验收快照（2026-12-05，`ERP_MAVEN_MODE=clean-verify` 干净构建、全新 `moto-erp-mysql-data` 卷，16 个容器全部 healthy）：
 
@@ -488,3 +489,57 @@ docker compose --env-file deploy/compose/.env -p moto-erp \
 - **UI 与安全边界**：真实 Chrome 已通过表单和按钮完成 CRM、两行订单、金额编辑、确认/取消和流水检查，覆盖管理员/销售菜单、仓库只读、403 和 AT 故障提示。最终在新地址再次执行只读复核，确认订单搜索提示、列表 `WH-001` 仓库编码、同源 `/api`、故障关闭，无未处理 JavaScript 异常或 HTTP 错误，未写入业务订单。临时浏览器驱动、profile 和运行库均已清理，没有修改系统软件包。非演示模式下故障接口返回 403，固定期初库存命令返回 404。
 - **OOM 与最终资源**：内核证据确认旧 System 320 MiB 限额曾两次发生 cgroup OOM；本次仅将其调整为 **448 MiB**，保留 128 MiB 堆、128 MiB Metaspace 等原 JVM 限制。最终 System `HostConfig.Memory=469762048`，7 个应用重启计数均为 0，`OOMKilled=false`；从本次固定地址迁移启动以来内核无新增 OOM。最终可用内存约 **4027 MiB**，Swap 使用 **0**，根文件系统余量约 **58 GiB**。RocketMQ CLI/Proxy、Seata Console、Sentinel 登录及端口收敛均再次通过。
 - **阶段边界**：本阶段只交付 CRM、销售订单和库存预占强一致链。发货、采购收货、应收应付、业务 Outbox 中继与 MQ 故障恢复属于 P4，不因已有表或 RocketMQ 基础设施冒烟通过而视为已完成。
+
+## 16. 阶段 4 业务与 MQ 故障操作
+
+### 16.1 正常业务闭环
+
+1. 销售人员创建并确认销售订单，采购人员创建并审批采购订单；审批只改变采购状态，不增加库存。
+2. 仓库账号在订单详情创建发货/收货指令。接口返回 202 与 `PROCESSING`，页面可刷新或轮询，不能把该响应当作完成。
+3. 库存服务消费命令，销售出库同时扣在手量和预占量，采购入库增加在手量；两者均追加流水。成功后订单分别为 `SHIPPED`/`RECEIVED`，失败分别回 `CONFIRMED`/`APPROVED` 并显示原因。
+4. 会计只消费完成事件生成应收/应付。财务账号可分多次收付款，直至余额为零；超额、已结清或并发冲突返回 409。
+5. 页面上的 `eventId` 是命令身份；库存完成事件使用新 `eventId` 和原 `traceId`，不要混用。日志可按订单号、指令号、eventId、traceId 关联。
+
+### 16.2 AC-05 暂停与恢复会计
+
+使用项目 Compose 在演示 VM 操作：
+
+```bash
+docker compose --env-file deploy/compose/.env -p moto-erp \
+  -f deploy/compose/docker-compose.yml stop erp-accounting
+# 完成一笔销售发货和一笔采购收货，订单/库存可以先完成，财务暂时无记录
+docker compose --env-file deploy/compose/.env -p moto-erp \
+  -f deploy/compose/docker-compose.yml up -d erp-accounting
+```
+
+恢复后完成事件继续被固定会计消费组接收，最终生成且只生成一张应收/应付。无实例、超时等 Gateway 异常响应也应包含有效 `traceId`。
+
+### 16.3 原事件重投与 DLQ 重驱
+
+命令在 VM 仓库根目录运行，不在浏览器或公网开放。普通重投从 Outbox 读取不可变信封、持久化 `traceparent` 和消息 Key，以 `utf8mb4` 读取中文快照：
+
+```bash
+# 重投销售发货命令；Inventory 的 Inbox 应阻止重复库存效果
+./scripts/rocketmq-event-tool.sh replay erp_sales <command-event-id>
+
+# 重投库存完成事件；Accounting 不得重复生成应收
+./scripts/rocketmq-event-tool.sh replay erp_inventory <completed-event-id>
+
+# 从库存采购消费组的 DLQ 重新驱动一条已恢复的有效原消息
+./scripts/rocketmq-event-tool.sh redrive erp-inventory-purchase-receipt <event-id>
+```
+
+`redrive` 会读取 `%DLQ%<原消费组>` 中仍保留的匹配消息，保留原消息体、Key、eventId 和链路上下文，再投递到原 Topic。MQ 消息 ID 可以变化，事件身份不能变化。DLQ 原记录不被删除，仍受 Broker 保留时间限制。
+
+同一 eventId 不同内容会触发 `EVENT_ID_PAYLOAD_CONFLICT`，不得覆盖原 Inbox 或产生新业务效果。此类冲突必须人工核查；系统异常造成的 DLQ 则必须先恢复依赖，再重驱原消息。不得通过简单删除、修改 eventId 或创建另一条业务事件来绕过冲突。
+
+`./scripts/p4-smoke.sh` 可独立执行完整阶段 4 验收，包含正常闭环、会计停启、重复事件、冲突 DLQ、系统异常重试/重驱、业务失败重试、迟到结果和核销并发。它会保留 `P4-` 关联验收历史，短暂停止会计并暂停/恢复 MySQL；只能在明确的演示环境执行。
+
+## 17. 阶段 4 部署验收记录
+
+- **构建与迁移**：`ERP_MAVEN_MODE=clean-verify ./scripts/start.sh` 的标准干净构建、基础设施持久化、迁移和应用启动已通过。最终发货历史分页增量通过 `./mvnw -B -pl erp-crm-sales -am verify`；最新前端同时通过宿主和镜像内 `npm run build`。最终 Flyway 版本为 System V1、Sales V4、Purchase V3、Inventory/MES V7、Accounting V2，无失败 migration，函数唯一索引和逻辑外键索引均通过检查。
+- **全量真实回归**：最终 `./scripts/smoke.sh` 退出码为 0。P2 完成 181 个请求；P3 完成 546 项断言，含 AC-03 真实回滚；P4 完成 **97 个请求、403 项断言**，销售 50.50 元应收与采购 21.75 元应付在 Accounting 恢复后准确生成，分次及并发核销、失败重试、迟到结果、同 eventId 冲突 DLQ 和 MySQL 恢复后的原消息重驱均通过。库存验收按全部流水与当前数量对账，不再错误要求发生出库后的库存仍不少于固定期初数量。
+- **真实 UI**：Chrome 通过真实表单和按钮完成销售、采购建单及确认/审批，仓库发货/收货和财务收付款直至结清；最终销售订单 `SO-20261207-124537-14D5F283`、采购订单 `PO-20261207-124543-20D5650C` 均形成真实闭环。浏览器无未处理 JavaScript 异常或 HTTP 错误。修复了仓库角色主动请求无权限客户/供应商下拉数据的问题，而不是放宽后端权限；发货/收货历史使用分页响应，页面保留 202 与处理中语义。
+- **异常关机与恢复**：11:25 VM 重启后，RocketMQ `timermetrics` 和 `.bak` 均因截断产生 `JSONException: unclosed.str`，Broker 以 253 重启。保留损坏文件副本后，以同版本 `TimerMetrics` 类验证修复内容，只恢复原 `dataVersion` 和空的延迟消息统计映射，没有删除或重建消息存储卷。Broker、Proxy 恢复健康，Topic、消费位点、原消息及后续完整 P4 故障链均实际可用；临时备份和诊断文件未纳入交付物。关停 VM 前仍必须按第 10 节正常停止应用和中间件。
+- **OOM 与资源**：内核确认 Purchase 曾在 384 MiB 上限发生 cgroup OOM，Accounting 原用量也接近上限，二者现均使用 **512 MiB**，JVM 堆和 Metaspace 参数不变。调整后至最终验收结束内核无新增 OOM；最终所有 16 个容器 healthy 且当前 `OOMKilled=false`，`MemAvailable` 约 **3668 MiB**，Swap 使用 **0**，根盘剩余约 **51 GiB**。历史容器重启计数包含 VM 重启和故障操作，不将其伪装为全程零重启。
+- **交付边界**：RocketMQ CLI/Proxy、Seata Console、Sentinel 登录、双地址入口及端口收敛均再次通过。验收历史和刻意产生的冲突 DLQ 保留用于追踪；临时浏览器驱动、运行库、截图、日志与修复工具已清理。P5 的生产订单和看板未提前实现。

@@ -367,7 +367,7 @@ erDiagram
 - `inv_stock(item_id, warehouse_id)` 联合唯一；`available_qty = on_hand_qty - reserved_qty` 由查询计算，不落库。
 - `inv_stock_reservation(owner_type, owner_id, owner_line_id)` 联合唯一；`request_id` 在一次整单操作的全部行中相同，因此使用 `(request_id, owner_line_id)` 联合唯一而不是 `request_id` 单列唯一。每个 `request_id` 只能属于一个固定的 `owner_type/owner_id` 和完整行集合；重放必须逐项匹配，不能因首行相同就接受不同内容。
 - `owner_type=MANUFACTURING_ORDER` 时，`owner_id` 关联 `mes_production_order.id`，`owner_line_id` 关联 `mes_production_material.id`；`owner_type=SALES_ORDER` 时分别跨 Schema 关联 `erp_sales.sales_order.id`、`erp_sales.sales_order_line.id`。应用必须校验来源、行号和归属。
-- `inv_stock_ledger(request_id, movement_type, line_no)` 联合唯一；`biz_type/biz_id/biz_line_id` 是发货、收货、生产等多态逻辑来源，具体候选目标见 ER 备注和第 2.7 节。没有业务行来源的生产完工等流水允许 `biz_line_id=NULL`，不得用 0 代替缺失目标。
+- `inv_stock_ledger(request_id, movement_type, line_no)` 联合唯一；`biz_type/biz_id/biz_line_id` 是发货、收货、生产等多态逻辑来源，具体候选目标见 ER 备注和第 2.7 节。没有业务行来源的生产完工等流水允许 `biz_line_id=NULL`，不得用 0 代替缺失目标。`uk_inv_ledger_instruction` 是表达式唯一索引，仅对 `SALES_SHIPMENT`/`PURCHASE_RECEIPT` 的 `(biz_type,biz_id,movement_type,line_no)` 生成唯一键；不得省略行号或扩大为普通联合唯一，否则同一发货单的多行流水或同一销售订单的多行释放流水会冲突。
 - 产品和仓库与库存、预占、流水之间均为逻辑外键。创建相关记录时由本地事务校验目标存在；产品和仓库只停用不物理删除，保证历史流水可以持续追溯主数据。
 - `mes_bom(product_item_id, bom_version)` 联合唯一；`mes_bom_line(bom_id, component_item_id)` 联合唯一。保存 BOM 时校验产品及组件存在、类型正确；BOM 生效前至少一行，产品不能与自身组件相同。
 - `mes_production_material(production_order_id, component_item_id)` 联合唯一；草稿生产订单可以尚无材料快照，下达后必须至少一行。
@@ -513,6 +513,7 @@ erDiagram
         varchar event_type
         int event_version
         varchar topic
+        varchar message_key "发货/收货业务单号；首次创建保存，重投不变"
         json payload "完整事件信封 JSON，创建后不可变"
         varchar trace_id "32 位小写十六进制，关联业务链路，非幂等键"
         varchar traceparent "创建事件时的 W3C 链路上下文，重投不变"
@@ -694,7 +695,7 @@ on_hand_qty - reserved_qty >= 0
 - 创建资源返回 201，普通同步成功返回 200，已接受但异步处理返回 202。
 - 创建单据、确认、取消、发货、收货、生产状态迁移和核销必须携带 `Idempotency-Key`。
 - 异步接口返回指令 ID、指令号和 `PROCESSING` 状态；客户端必须轮询或刷新最终结果。
-- 列表参数统一为 `page`、`size` 和白名单 `sort`；页码从 1 开始。
+- 列表参数统一为 `page`、`size` 和白名单 `sort`；页码从 1 开始，单页大小为 1～100。发货/收货历史列表同样返回 `PageResult`，不得退化为无上限数组。
 - HTTP 使用 W3C `traceparent` 请求头传播链路上下文；Gateway、业务服务和 Feign 不各自发明 `X-Trace-Id` 等并行格式。`traceId` 是其中的 32 位小写十六进制链路标识，完整定义见第 6.1 节。
 - 成功和错误响应都返回当前请求的 `traceId`，前端错误提示应展示或可复制该值，便于与日志对照。`traceId` 只用于诊断，不参与认证、授权或幂等判断。
 
@@ -961,8 +962,8 @@ GET            /api/accounting/dashboard/summary
 核心字段：
 
 - `event_id` 唯一、`aggregate_type`、`aggregate_id`、`event_type`、`event_version`。
-- `topic`、`payload`（完整事件信封）、`trace_id`、`traceparent`、`status`、`retry_count`、`next_retry_at`。
-- `created_at`、`published_at`、`last_error`。
+- `topic`、`message_key`（发货/收货业务单号）、`payload`（完整事件信封）、`trace_id`、`traceparent`、`status`、`retry_count`、`next_retry_at`。
+- `created_at`、`published_at`、`last_error`；`message_key` 与其他事件身份字段一样在创建后不可变，重投不得改用 MQ 消息 ID 或新的业务单号。
 - `event_id` 建唯一索引，`trace_id` 建普通索引用于链路查询；`traceparent` 不建唯一约束，因为同一链路包含多个操作。
 
 `status` 只有 `NEW` 和 `PUBLISHED`。业务数据与 Outbox 必须在同一本地事务内写入。`event_id`、信封 `payload`、`trace_id`、`traceparent`、事件类型和版本在创建后不可变；重试只能修改 `status`、`retry_count`、`next_retry_at`、`published_at` 和 `last_error` 等投递状态。这里的不可变指 Outbox 持久化列，不代表 Binder 写到 wire 上的 `traceparent` 逐字节不变。
@@ -998,7 +999,7 @@ HTTP 请求幂等与事件重投是两层机制：同一 `Idempotency-Key` 的�
 
 业务、系统和契约异常分开处理：
 
-- 可预期的库存不足、状态不匹配等业务失败：写失败结果 Outbox 后提交，不反复重试同一无效命令；结果事件仍遵循“新 `eventId`、原 `traceId`”。
+- 可预期的库存不足、状态不匹配等业务失败：库存操作在外层消费事务内使用 `PROPAGATION_NESTED` 保存点；失败时回滚该保存点内的全部库存/预占/流水，再写失败结果 Outbox 并与 Inbox 一起提交，不反复重试同一无效命令；结果事件仍遵循“新 `eventId`、原 `traceId`”。不能先执行部分库存更新、捕获异常后直接在外层事务提交。
 - 数据库断开、未知异常等系统故障：事务回滚并抛出异常，由 RocketMQ 使用原 `eventId` 和原链路上下文重试。
 - 信封或链路上下文非法、`eventId` 与内容冲突等契约/数据异常：不得伪造新 `traceId` 后继续处理，不得产生业务效果，按失败重试、DLQ 和人工修复流程处理。
 - 超过重试上限的消息进入 RocketMQ 对应消费组的 DLQ。重新驱动原消息时不得修改 `eventId`、`traceId` 或业务内容；演示手册必须说明检查和恢复办法，不能简单删除或以新事件绕过幂等记录。

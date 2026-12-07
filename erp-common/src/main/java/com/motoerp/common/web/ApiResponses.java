@@ -25,6 +25,11 @@ public class ApiResponses {
                 .body(new ApiResponse<>("OK", "success", data, traceId()));
     }
 
+    public <T> ResponseEntity<ApiResponse<T>> accepted(T data) {
+        return ResponseEntity.status(HttpStatus.ACCEPTED)
+                .body(new ApiResponse<>("OK", "success", data, traceId()));
+    }
+
     private String traceId() {
         Tracer tracer = tracerProvider.getIfAvailable();
         if (tracer != null) {

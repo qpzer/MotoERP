@@ -36,7 +36,15 @@ http.interceptors.response.use(
   },
 )
 
-export async function request<T>(config: AxiosRequestConfig, idempotencyKey?: string): Promise<T> {
+export interface HttpResult<T> {
+  data: T
+  status: number
+}
+
+export async function requestWithStatus<T>(
+  config: AxiosRequestConfig,
+  idempotencyKey?: string,
+): Promise<HttpResult<T>> {
   const headers: Record<string, string> = {
     ...(config.headers as Record<string, string> | undefined),
   }
@@ -55,7 +63,12 @@ export async function request<T>(config: AxiosRequestConfig, idempotencyKey?: st
         traceId: body.traceId ?? null,
       })
     }
-    return body.data
+    return { data: body.data, status: response.status }
   }
-  return body as unknown as T
+  return { data: body as unknown as T, status: response.status }
+}
+
+export async function request<T>(config: AxiosRequestConfig, idempotencyKey?: string): Promise<T> {
+  const result = await requestWithStatus<T>(config, idempotencyKey)
+  return result.data
 }

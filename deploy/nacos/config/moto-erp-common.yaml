@@ -3,6 +3,22 @@ erp:
   security:
     jwt:
       public-key: ${ERP_JWT_PUBLIC_KEY:file:/run/secrets/erp-jwt-public.pem}
+spring:
+  cloud:
+    stream:
+      default:
+        consumer:
+          max-attempts: 1
+      rocketmq:
+        default:
+          producer:
+            send-type: Sync
+            send-msg-timeout: 5000
+            retry-times-when-send-failed: 0
+          consumer:
+            push:
+              max-reconsume-times: 2
+              delay-level-when-next-consume: 2
 management:
   endpoints:
     web:

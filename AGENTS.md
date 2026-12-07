@@ -8,10 +8,10 @@ MotoERP 是用于学习 Spring Cloud Alibaba、中间件部署和分布式业务
 
 当前完成状态以 `.doc/05-todo.md` 为准：
 
-- 阶段 0（需求与设计）、阶段 1（技术兼容性与真实中间件链路）、阶段 2（认证权限、基础资料、前端框架）和阶段 3（CRM、销售订单、Seata AT 库存预占）已完成。
-- 当前可用的业务功能包括：登录/注销/当前用户、RS256 JWT、RBAC、用户与角色管理、客户、供应商、产品、仓库、单层 BOM、联系人、商机、跟进、销售草稿/确认/取消、库存查询、预占/释放/流水和固定演示期初，以及对应 Vue 页面。
-- 阶段 4～6 尚未完成。采购订单、生产订单、发货/收货、应收应付、业务 Outbox 中继和完整容错演示不能当作已经实现。
-- 数据库 migration 已预先创建部分后续业务表；**建表不等于已有 Controller、Service、事件流程或 UI**。`erp-accounting` 当前只有启动类、配置和 migration，没有财务业务接口。
+- 阶段 0（需求与设计）、阶段 1（技术兼容性与真实中间件链路）、阶段 2（认证权限、基础资料、前端框架）、阶段 3（CRM、销售订单、Seata AT 库存预占）和阶段 4（采购、异步出入库、财务及 MQ 容错）均已完成；阶段 5～6 尚未完成。
+- 当前业务功能包括：登录/注销/当前用户、RS256 JWT、RBAC、用户与角色管理、客户、供应商、产品、仓库、单层 BOM、联系人、商机、跟进、销售与采购订单、销售确认/取消、异步发货/收货、库存出入库及流水、应收应付和分次收付款核销，以及对应 Vue 页面。
+- 阶段 4 已具备业务 Outbox 中继、固定消费组、Inbox 幂等和故障演示脚本。生产订单、业务看板、限流熔断和重置脚本仍属于后续阶段，不能当作已经实现。
+- **建表不等于已有 Controller、Service、事件流程或 UI**；迁移和验收状态必须以实际运行结果为准。
 - `erp-frontend/src/views/DemosView.vue` 是中间件学习说明页，不是实时健康面板，也不会伪造后续业务结果。
 
 权威设计文档：
@@ -70,10 +70,10 @@ MotoERP 是用于学习 Spring Cloud Alibaba、中间件部署和分布式业务
 | `erp-common` | 无 | 无 | 统一响应/异常、分页、JWT 技术配置、链路、事件信封、请求幂等组件；不放业务实体或共享 Mapper |
 | `erp-gateway` | 8080 | 无 | 路由、CORS、JWT 初验、Redis 注销 `jti` 检查、统一网关错误 |
 | `erp-system` | 8081 | `erp_system` | 登录、JWT 签发/注销、当前用户、动态菜单、用户/角色/权限 |
-| `erp-crm-sales` | 8082 | `erp_sales` | 客户、联系人、商机、跟进、销售订单及 AT 预占编排；发货属于后续阶段 |
-| `erp-purchase` | 8083 | `erp_purchase` | 当前实现供应商；后续实现采购订单和收货 |
-| `erp-inventory-mes` | 8084 | `erp_inventory` | 产品、仓库、单层 BOM、库存、预占、流水及固定演示期初库存；生产订单属于后续阶段 |
-| `erp-accounting` | 8085 | `erp_accounting` | 当前仅有应用骨架及财务表 migration；后续实现事件入账、收付款与核销 |
+| `erp-crm-sales` | 8082 | `erp_sales` | 客户、联系人、商机、跟进、销售订单、AT 预占编排及异步发货结果处理 |
+| `erp-purchase` | 8083 | `erp_purchase` | 供应商、采购订单、审批/取消、异步收货及结果处理 |
+| `erp-inventory-mes` | 8084 | `erp_inventory` | 产品、仓库、单层 BOM、库存、预占、出入库、流水及固定演示期初；生产订单属于后续阶段 |
+| `erp-accounting` | 8085 | `erp_accounting` | 完成事件生成应收应付、分次收付款、核销及结算历史；看板属于后续阶段 |
 
 另外，`erp-frontend` 不是 Maven 模块，而是独立 Vue 工程。完整部署包含 6 个应用服务、前端 Nginx，以及 MySQL、Redis、Nacos、Seata TC/Console、RocketMQ NameServer/Broker/Proxy、Sentinel，共 16 个容器。
 
@@ -83,14 +83,14 @@ MotoERP 是用于学习 Spring Cloud Alibaba、中间件部署和分布式业务
 - Gateway 通过 `lb://<服务名>` 和 Nacos 发现服务，不在代码中硬编码容器或 VM 下游地址。
 - `/api/auth/**` 使用 `StripPrefix=1`；`/api/system/**`、`/api/crm/**`、`/api/sales/**`、`/api/purchase/**`、`/api/inventory/**`、`/api/mes/**`、`/api/accounting/**` 使用 `StripPrefix=2`。因此业务 Controller 的映射不包含外部 `/api/<域>` 前缀，例如客户 Controller 是 `/customers`。
 - 服务间同步调用使用 OpenFeign；销售确认和已确认订单取消的库存预占/释放使用 Seata AT。`SalesOrderGlobalTransactionService` 的全局事务入口位于幂等组件及其本地事务外层，草稿取消只用本地事务。Feign 透传 JWT、traceparent 和 starter 自带的 Seata XID。
-- 长流程设计采用“本地事务 + Outbox → RocketMQ → 消费者本地事务 + Inbox”。当前真实 RocketMQ 基础设施和 CLI 冒烟已存在，不代表后续业务事件链已经完成。
+- 长流程采用“本地事务 + Outbox → RocketMQ → 消费者本地事务 + Inbox”。Sales、Purchase、Inventory 有 Outbox/Inbox，Accounting 只消费完成事件；发货/收货由库存结果事件驱动终态，重投使用持久化信封和 eventId。公共技术组件在 `erp-common/event`，业务载荷仍归属各服务。
 - 前端开发服务器监听 `127.0.0.1:5173`，`/api` 代理到 `http://127.0.0.1:8080`，`/api/health` 特判为 Gateway readiness。
 
 ### 数据所有权与一致性
 
 - 一个 MySQL 实例中有 5 个业务 Schema，加 `erp_nacos` 和 `erp_seata`，共 7 个。每个服务只能访问自己的 Schema，禁止跨 Schema Join、共享实体、直接写其他服务数据。
 - 所有项目自建表关系使用**逻辑外键**，包括同 Schema 关联；不要添加数据库 `FOREIGN KEY`。保留主键、非空、唯一、CHECK 和显式索引，由服务事务校验目标存在、类型、归属和状态。
-- 各服务独立维护自己的 `src/main/resources/db/migration`。当前最高版本为 System V1、Sales V3、Purchase V2、Inventory/MES V5、Accounting V2。已执行 migration 不原地修改，新增变更使用下一版本文件。V5 将预占请求唯一键改为 `(request_id, owner_line_id)`，支持同一订单多行。
+- 各服务独立维护自己的 `src/main/resources/db/migration`。当前最高版本为 System V1、Sales V4、Purchase V3、Inventory/MES V7、Accounting V2。已执行 migration 不原地修改，新增变更使用下一版本文件。V5 支持同订单多行预占，V6 增加持久化 `message_key`，V7 将库存指令唯一索引细化为包含行号的表达式索引。
 - Sales 和 Inventory 的 `EarlyFlywayConfiguration` 在 Seata 包装 DataSource 前，通过原始 JDBC 连接执行本服务 migration，以确保 `undo_log` 已存在；不要删除这一启动顺序约束。
 - 表名使用小写蛇形和服务前缀，如 `crm_customer`、`inv_stock`、`fin_receivable`；主键为 `id BIGINT`，业务编码单独唯一。状态使用大写字符串。
 - 金额使用 `BigDecimal` / `DECIMAL(18,2)`，数量使用 `DECIMAL(18,3)`；金额由服务端计算。时间按 UTC 存储，接口按 ISO-8601 契约处理。
@@ -128,7 +128,7 @@ src/main/java/com/motoerp/<服务包>/
 - `src/api/` 封装 HTTP 与类型，`src/stores/` 放 Pinia 状态，`src/router/` 放静态页面映射和权限守卫，`src/views/`、`src/layouts/`、`src/components/` 放页面与复用组件，`src/auth/` 和 `src/utils/` 放会话及通用工具。
 - Axios 实例的 `baseURL` 固定为同源 `/api`，超时 15 秒。不要在浏览器代码保存各微服务地址或中间件凭据。
 - JWT 存在当前标签页的 `sessionStorage`，键为 `moto-erp.access-token`；请求拦截器添加 Bearer Token，401 统一清理会话并回登录页。
-- 菜单来自 `/auth/me` 返回的后端数据，静态路由只负责页面映射；路由和按钮仍需权限判断，后端仍是最终授权方。
+- 菜单来自 `/auth/me` 返回的后端数据，静态路由只负责页面映射；路由、按钮和数据下拉都需按权限加载，不能向无权限接口主动发请求，后端仍是最终授权方。
 - 创建/状态操作通过 `src/utils/idempotency.ts` 生成并复用幂等键，错误提示保留可追踪的 `traceId`。客户、供应商、产品和仓库共用 `components/masterdata/MasterDataPage.vue` 的配置驱动模式。
 
 ### Shell 与部署脚本
@@ -180,7 +180,8 @@ npm run preview        # 预览生产构建
 # 完整栈启动后执行；内部会调用 RocketMQ 与 Sentinel 子脚本
 ./scripts/smoke.sh
 
-# 也可分别做基础设施专项验收
+# 也可分别做业务或基础设施专项验收
+./scripts/p4-smoke.sh
 ./scripts/rocketmq-smoke.sh
 ./scripts/sentinel-smoke.sh
 ```
@@ -190,14 +191,14 @@ npm run preview        # 预览生产构建
 注意：
 
 - 冒烟不是只读测试。它会通过真实 API 创建或更新固定 `SMOKE-` 数据、用户/角色与 BOM，发送真实 RocketMQ 消息，并保留必要的停用记录；不要在非演示环境随意执行。
-- `smoke.sh` 还覆盖 CRM、销售订单、库存期初/预占/释放/流水、取消与确认重放、库存不足整单回滚，以及 AC-03 的真实 Seata AT 回滚、XID/traceId 日志关联。RocketMQ 仍只是 CLI/Proxy 基础设施收发，不代表 P4 的业务消息闭环已经实现。
+- `smoke.sh` 还覆盖 CRM、销售/采购订单、库存期初/预占/释放/出入库流水、取消与确认重放、库存不足整单回滚、AC-03 的真实 Seata AT 回滚、XID/traceId 日志关联，以及 AC-02、AC-04、AC-05 的发货收货、应收应付、分次核销、事件重放、服务停启和 DLQ 恢复。`p4-smoke.sh` 会停启 Accounting 并暂停/恢复 MySQL，只能在演示 VM 执行；`rocketmq-event-tool.sh` 用于受控的 Outbox 重投和 DLQ 原消息重驱。
 - 前端变更除 `npm run build` 外，还应通过真实浏览器和 Gateway 验证登录、动态菜单、403、表单/状态操作、401/409/503 提示，并检查浏览器控制台和网络请求。仓库没有可重复运行的 UI 自动化测试文件。
 - 异常路径、重复请求、并发冲突和故障恢复是明确验收内容，不能只验证成功路径。完成标准见 `.doc/05-todo.md`。
 - 当前没有 `scripts/reset-demo.sh`，也没有文档中未来规划的 `06-demo-runbook.md`；不要引用这些尚不存在的交付物。
 
 ## 7. 部署与运维流程
 
-目标环境是特定 VMware/Ubuntu 24.04 x86-64 演示 VM，基线为 4 vCPU、约 10 GiB 内存、Docker Compose。System 容器限额经 P3 内核 OOM 证据调整为 448 MiB，JVM 堆仍为 128 MiB、Metaspace 128 MiB；不要降回 320 MiB。部署不是通用的任意本机一键启动：脚本要求本机存在 `192.168.1.20` 和 `10.13.13.5`，检查固定 MySQL 镜像摘要、命名卷、端口、NTP、密钥和至少 5 GiB 根盘剩余空间。
+目标环境是特定 VMware/Ubuntu 24.04 x86-64 演示 VM，基线为 4 vCPU、约 10 GiB 内存、Docker Compose。System 容器限额经 P3 内核 OOM 证据调整为 448 MiB，JVM 堆仍为 128 MiB、Metaspace 128 MiB；不要降回 320 MiB。Purchase/Accounting 经 P4 内核 OOM 和临界用量证据调整为 512 MiB，JVM 堆与 Metaspace 不变。部署不是通用的任意本机一键启动：脚本要求本机存在 `192.168.1.20` 和 `10.13.13.5`，检查固定 MySQL 镜像摘要、命名卷、端口、NTP、密钥和至少 5 GiB 根盘剩余空间。
 
 首次准备与完整启动：
 

@@ -21,6 +21,13 @@ public interface InvStockMapper extends BaseMapper<InvStock> {
     int release(@Param("itemId") Long itemId, @Param("warehouseId") Long warehouseId,
                 @Param("quantity") BigDecimal quantity);
 
+    @Update("UPDATE inv_stock SET on_hand_qty = on_hand_qty - #{quantity}, "
+            + "reserved_qty = reserved_qty - #{quantity}, version = version + 1 "
+            + "WHERE item_id = #{itemId} AND warehouse_id = #{warehouseId} "
+            + "AND on_hand_qty >= #{quantity} AND reserved_qty >= #{quantity}")
+    int ship(@Param("itemId") Long itemId, @Param("warehouseId") Long warehouseId,
+             @Param("quantity") BigDecimal quantity);
+
     @Update("UPDATE inv_stock SET on_hand_qty = on_hand_qty + #{quantity}, version = version + 1 "
             + "WHERE item_id = #{itemId} AND warehouse_id = #{warehouseId}")
     int addOnHand(@Param("itemId") Long itemId, @Param("warehouseId") Long warehouseId,

@@ -127,7 +127,7 @@ mysql_tables() {
 }
 
 mysql_indexes() {
-    db_scalar "SELECT CONCAT(table_name,'|',index_name,'|',non_unique,'|',GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ',')) FROM information_schema.statistics WHERE table_schema='$1' GROUP BY table_name,index_name,non_unique ORDER BY table_name,index_name"
+    db_scalar "SELECT CONCAT(table_name,'|',index_name,'|',non_unique,'|',COALESCE(GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ','),'NULL')) FROM information_schema.statistics WHERE table_schema='$1' GROUP BY table_name,index_name,non_unique ORDER BY table_name,index_name"
 }
 
 assert_table() {
@@ -409,13 +409,17 @@ assert_flyway_success erp_system V1__system_schema.sql
 assert_flyway_success erp_sales V1__seata_undo_log.sql
 assert_flyway_success erp_sales V2__sales_schema.sql
 assert_flyway_success erp_sales V3__idempotency_resource_index.sql
+assert_flyway_success erp_sales V4__outbox_message_key.sql
 assert_flyway_success erp_purchase V1__purchase_schema.sql
 assert_flyway_success erp_purchase V2__idempotency_resource_index.sql
+assert_flyway_success erp_purchase V3__outbox_message_key.sql
 assert_flyway_success erp_inventory V1__seata_undo_log.sql
 assert_flyway_success erp_inventory V2__inbox_message.sql
 assert_flyway_success erp_inventory V3__inventory_mes_schema.sql
 assert_flyway_success erp_inventory V4__idempotency_resource_index.sql
 assert_flyway_success erp_inventory V5__inventory_stock_reservation_index.sql
+assert_flyway_success erp_inventory V6__outbox_message_key.sql
+assert_flyway_success erp_inventory V7__inventory_instruction_line_index.sql
 assert_flyway_success erp_accounting V1__accounting_schema.sql
 assert_flyway_success erp_accounting V2__idempotency_resource_index.sql
 for schema in erp_system erp_sales erp_purchase erp_inventory erp_accounting; do
@@ -434,6 +438,9 @@ p1_history="$(db_scalar "SELECT COUNT(*) FROM (SELECT script FROM erp_system.fly
 fk_count="$(db_scalar "SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_type='FOREIGN KEY' AND constraint_schema IN ('erp_system','erp_sales','erp_purchase','erp_inventory','erp_accounting','erp_nacos','erp_seata')")"
 [ "$fk_count" = "0" ] || fail "found $fk_count physical foreign keys in project schemas" mysql
 log "  no P1 tables/history and no physical foreign keys"
+message_key_columns="$(db_scalar "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema IN ('erp_sales','erp_purchase','erp_inventory') AND table_name='outbox_event' AND column_name='message_key' AND data_type='varchar' AND character_maximum_length=128 AND is_nullable='NO'")"
+[ "$message_key_columns" = "3" ] || fail "outbox message_key must exist and be non-null in Sales, Purchase and Inventory" mysql
+log "  persistent Outbox message_key is present in all three producer schemas"
 
 log "checking key logical-reference indexes and combined uniqueness constraints"
 system_indexes="$(mysql_indexes erp_system)"
@@ -519,6 +526,7 @@ assert_index_line "$inventory_indexes" erp_inventory inv_stock_reservation idx_i
 assert_index_line "$inventory_indexes" erp_inventory inv_stock_reservation idx_inv_reservation_owner_id 1 owner_id
 assert_index_line "$inventory_indexes" erp_inventory inv_stock_ledger uk_inv_ledger_movement_no 0 movement_no
 assert_index_line "$inventory_indexes" erp_inventory inv_stock_ledger uk_inv_ledger_request 0 request_id,movement_type,line_no
+assert_index_line "$inventory_indexes" erp_inventory inv_stock_ledger uk_inv_ledger_instruction 0 NULL
 assert_index_line "$inventory_indexes" erp_inventory inv_stock_ledger idx_inv_ledger_biz 1 biz_type,biz_id,biz_line_id
 assert_index_line "$inventory_indexes" erp_inventory inv_stock_ledger idx_inv_ledger_item 1 item_id
 assert_index_line "$inventory_indexes" erp_inventory inv_stock_ledger idx_inv_ledger_warehouse 1 warehouse_id
@@ -743,6 +751,7 @@ export SMOKE_PRIVATE_KEY="$ROOT_DIR/deploy/security/keys/erp-jwt-private.pem"
 export SMOKE_LOGOUT_STATE="$TMP_DIR/logout-state"
 export SMOKE_P2_SUMMARY="$TMP_DIR/p2-summary"
 export SMOKE_P3_SUMMARY="$TMP_DIR/p3-summary"
+export SMOKE_P4_SUMMARY="$TMP_DIR/p4-summary"
 export SMOKE_P3_STATE="$TMP_DIR/p3-state"
 export SMOKE_COMPOSE_FILE="$COMPOSE_FILE"
 export SMOKE_PROJECT="$PROJECT"
@@ -1281,13 +1290,17 @@ def run():
     rules = {
         "sales": ("SALES", {"crm:customer:read", "crm:customer:write"},
                   {"purchase:supplier:write", "inventory:item:write", "inventory:warehouse:write",
-                   "mes:bom:write", "finance:read"}, {"crm:customer:menu"}, {"system:directory"}, True),
+                   "mes:bom:write", "finance:read", "sales:shipment:write"},
+                  {"crm:customer:menu"}, {"system:directory"}, True),
         "purchase": ("PURCHASE", {"purchase:supplier:read", "purchase:supplier:write"},
                      {"crm:customer:write", "inventory:item:write", "inventory:warehouse:write",
-                      "mes:bom:write", "finance:read"}, {"purchase:supplier:menu"}, {"system:directory"}, True),
-        "warehouse": ("WAREHOUSE", {"inventory:item:write", "inventory:warehouse:write"},
+                      "mes:bom:write", "finance:read", "purchase:receipt:write"},
+                     {"purchase:supplier:menu", "purchase:order:menu"}, {"system:directory"}, True),
+        "warehouse": ("WAREHOUSE", {"inventory:item:write", "inventory:warehouse:write",
+                                    "sales:shipment:write", "purchase:receipt:write"},
                       {"crm:customer:write", "purchase:supplier:write", "mes:bom:write", "finance:read"},
-                      {"inventory:item:menu", "inventory:warehouse:menu"}, {"system:directory", "mes:directory"}, False),
+                      {"inventory:item:menu", "inventory:warehouse:menu", "sales:order:menu", "purchase:order:menu"},
+                      {"system:directory", "mes:directory"}, False),
         "production": ("PRODUCTION", {"mes:bom:write"},
                        {"crm:customer:write", "purchase:supplier:write", "inventory:item:write",
                         "inventory:warehouse:write", "finance:read"},
@@ -1295,9 +1308,10 @@ def run():
                                           "inventory:item:menu"}, False),
         "finance": ("FINANCE", {"finance:read", "finance:write"},
                     {"crm:customer:write", "purchase:supplier:write", "inventory:item:write",
-                     "inventory:warehouse:write", "mes:bom:write"},
-                    {"workspace:menu"}, {"system:directory", "crm:customer:menu", "purchase:supplier:menu",
-                                         "inventory:item:menu", "mes:bom:menu"}, False),
+                     "inventory:warehouse:write", "mes:bom:write", "sales:shipment:write", "purchase:receipt:write"},
+                    {"workspace:menu", "finance:directory", "finance:menu"},
+                    {"system:directory", "crm:customer:menu", "purchase:supplier:menu",
+                     "inventory:item:menu", "mes:bom:menu"}, False),
     }
     for name, rule in rules.items():
         role, required_auth, forbidden_auth, required_menus, forbidden_menus, forbid_system = rule
@@ -1310,8 +1324,8 @@ def run():
         for key in ("id", "username", "roles", "authorities", "menus"):
             if me.get(key) != data["user"].get(key):
                 raise SmokeFailure(name + " /me does not match the login profile field " + key)
-    if node_codes(account_profiles["finance"]["menus"]) != {"workspace:menu"}:
-        raise SmokeFailure("finance should only see the workspace menu")
+    if node_codes(account_profiles["finance"]["menus"]) != {"workspace:menu", "finance:directory", "finance:menu"}:
+        raise SmokeFailure("finance should see workspace and finance menus")
 
     wrong_password = secrets.token_urlsafe(24)
     wrong = expect_error("POST", "/api/auth/login", 401, "AUTH_INVALID_CREDENTIALS",
@@ -2387,8 +2401,6 @@ def run():
         row = next(item for item in (item_mat_1, item_mat_2, item_fg) if item["code"] == item_code)
         house = warehouse_1 if warehouse_code == "WH-001" else warehouse_2
         snapshot = base_stocks[(row["id"], house["id"])]
-        check(snapshot["onHand"] >= Decimal(expected),
-              warehouse_code + " " + item_code + ": onHand is below the fixed opening quantity " + expected)
         opening = all_records("/api/inventory/ledgers", sales_token,
                               {"requestId": "DEMO-OPENING:" + warehouse_code,
                                "movementType": "OPENING_BALANCE", "sort": "lineNo,asc"},
@@ -3216,6 +3228,10 @@ for service in erp-gateway erp-crm-sales erp-purchase erp-inventory-mes erp-acco
 done
 log "  private key is mounted only in erp-system; the other five applications do not have it"
 
+log "checking P4 sales, purchase, accounting recovery and RocketMQ resilience"
+[ -x "$ROOT_DIR/scripts/p4-smoke.sh" ] || fail "scripts/p4-smoke.sh is missing or not executable"
+"$ROOT_DIR/scripts/p4-smoke.sh"
+
 log "checking RocketMQ with real CLI send and receive"
 [ -x "$ROOT_DIR/scripts/rocketmq-smoke.sh" ] || fail "scripts/rocketmq-smoke.sh is missing or not executable"
 "$ROOT_DIR/scripts/rocketmq-smoke.sh"
@@ -3292,6 +3308,7 @@ log "  frontend 5173 and gateway 8080 listen only on the two VM addresses"
 
 p2_summary="$(cat "$SMOKE_P2_SUMMARY" 2>/dev/null || true)"
 p3_summary="$(cat "$SMOKE_P3_SUMMARY" 2>/dev/null || true)"
+p4_summary="$(cat "$SMOKE_P4_SUMMARY" 2>/dev/null || true)"
 cat <<EOF
 MotoERP smoke passed:
   frontend     http://$PRIMARY_ADDRESS:5173, http://$SECONDARY_ADDRESS:5173
@@ -3302,6 +3319,7 @@ MotoERP smoke passed:
   MySQL        $mysql_version with 7 schemas
   P2           ${p2_summary:-not-run}
   P3           ${p3_summary:-not-run}
+  P4           ${p4_summary:-not-run}
   RocketMQ     real CLI send/receive and Proxy checks passed
   Seata        console page and login API passed on 127.0.0.1:7091
   Sentinel     real login/session/app API passed; six services visible

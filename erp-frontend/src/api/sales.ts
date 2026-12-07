@@ -1,6 +1,6 @@
-import { request } from './http'
+import { request, requestWithStatus, type HttpResult } from './http'
 import { compactParams } from './params'
-import { asPage } from './response'
+import { asList, asPage } from './response'
 import type { PageResult } from './types'
 
 export interface SalesOrderLineRecord {
@@ -24,6 +24,7 @@ export interface SalesOrderRecord {
   opportunityId?: number | null
   warehouseId: number
   warehouseCode?: string | null
+  currentShipmentId?: number | null
   status: string
   lastError?: string | null
   totalAmount: number
@@ -136,6 +137,50 @@ export function cancelSalesOrder(
     },
     idempotencyKey,
   )
+}
+
+export interface ShipmentRecord {
+  id: number
+  shipmentNo: string
+  salesOrderId: number
+  salesOrderNo: string
+  warehouseId: number
+  requestId: string
+  eventId?: string | null
+  status: string
+  failureReason?: string | null
+  version: number
+  createdAt?: string
+  updatedAt?: string
+}
+
+export function createShipment(
+  orderId: number,
+  idempotencyKey: string,
+): Promise<HttpResult<ShipmentRecord>> {
+  return requestWithStatus<ShipmentRecord>(
+    {
+      url: `/sales/orders/${orderId}/shipments`,
+      method: 'POST',
+      data: {},
+    },
+    idempotencyKey,
+  )
+}
+
+export function listShipments(orderId: number): Promise<ShipmentRecord[]> {
+  return request<PageResult<ShipmentRecord>>({
+    url: `/sales/orders/${orderId}/shipments`,
+    method: 'GET',
+    params: { page: 1, size: 100, sort: 'createdAt,desc' },
+  }).then((data) => asList(data))
+}
+
+export function getShipment(id: number): Promise<ShipmentRecord> {
+  return request<ShipmentRecord>({
+    url: `/sales/shipments/${id}`,
+    method: 'GET',
+  })
 }
 
 export interface DemoFaultState {

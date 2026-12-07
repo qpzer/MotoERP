@@ -1,2 +1,14 @@
 erp:
   service-name: erp-inventory-mes
+spring:
+  cloud:
+    function:
+      definition: salesShipmentRequestedInventoryConsumer;purchaseReceiptRequestedInventoryConsumer
+    stream:
+      bindings:
+        salesShipmentRequestedInventoryConsumer-in-0:
+          destination: erp-sales-shipment-requested
+          group: erp-inventory-sales-shipment
+        purchaseReceiptRequestedInventoryConsumer-in-0:
+          destination: erp-purchase-receipt-requested
+          group: erp-inventory-purchase-receipt

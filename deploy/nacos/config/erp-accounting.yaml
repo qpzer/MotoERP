@@ -1,2 +1,14 @@
 erp:
   service-name: erp-accounting
+spring:
+  cloud:
+    function:
+      definition: salesCompletedAccountingConsumer;purchaseCompletedAccountingConsumer
+    stream:
+      bindings:
+        salesCompletedAccountingConsumer-in-0:
+          destination: erp-sales-shipment-completed
+          group: erp-accounting-sales-shipment-completed
+        purchaseCompletedAccountingConsumer-in-0:
+          destination: erp-purchase-receipt-completed
+          group: erp-accounting-purchase-receipt-completed

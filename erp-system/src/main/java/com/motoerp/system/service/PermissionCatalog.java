@@ -34,10 +34,15 @@ public final class PermissionCatalog {
             new Seed("sales:order:menu", "销售订单", "MENU", "/sales-orders", 15, "crm:directory"),
             new Seed("sales:order:read", "查看销售订单", "ACTION", null, 0, "sales:order:menu"),
             new Seed("sales:order:write", "维护销售订单", "ACTION", null, 0, "sales:order:menu"),
+            new Seed("sales:shipment:write", "创建销售发货", "ACTION", null, 0, "sales:order:menu"),
             new Seed("purchase:directory", "采购管理", "DIRECTORY", null, 20, null),
             new Seed("purchase:supplier:menu", "供应商管理", "MENU", "/suppliers", 21, "purchase:directory"),
             new Seed("purchase:supplier:read", "查看供应商", "ACTION", null, 0, "purchase:supplier:menu"),
             new Seed("purchase:supplier:write", "维护供应商", "ACTION", null, 0, "purchase:supplier:menu"),
+            new Seed("purchase:order:menu", "采购订单", "MENU", "/purchase-orders", 22, "purchase:directory"),
+            new Seed("purchase:order:read", "查看采购订单", "ACTION", null, 0, "purchase:order:menu"),
+            new Seed("purchase:order:write", "维护采购订单", "ACTION", null, 0, "purchase:order:menu"),
+            new Seed("purchase:receipt:write", "创建采购收货", "ACTION", null, 0, "purchase:order:menu"),
             new Seed("inventory:directory", "库存管理", "DIRECTORY", null, 30, null),
             new Seed("inventory:item:menu", "产品资料", "MENU", "/items", 31, "inventory:directory"),
             new Seed("inventory:item:read", "查看产品", "ACTION", null, 0, "inventory:item:menu"),
@@ -51,8 +56,10 @@ public final class PermissionCatalog {
             new Seed("mes:bom:menu", "BOM 管理", "MENU", "/boms", 41, "mes:directory"),
             new Seed("mes:bom:read", "查看 BOM", "ACTION", null, 0, "mes:bom:menu"),
             new Seed("mes:bom:write", "维护 BOM", "ACTION", null, 0, "mes:bom:menu"),
-            new Seed("finance:read", "查看财务", "ACTION", null, 0, null),
-            new Seed("finance:write", "维护财务", "ACTION", null, 0, null),
+            new Seed("finance:directory", "财务管理", "DIRECTORY", null, 50, null),
+            new Seed("finance:menu", "应收应付", "MENU", "/finance", 51, "finance:directory"),
+            new Seed("finance:read", "查看财务", "ACTION", null, 0, "finance:menu"),
+            new Seed("finance:write", "收付款核销", "ACTION", null, 0, "finance:menu"),
             new Seed("demo:fault:write", "AT 故障演示", "ACTION", null, 0, null),
             new Seed("demo:stock:write", "演示期初库存初始化", "ACTION", null, 0, null)
     );
@@ -66,17 +73,20 @@ public final class PermissionCatalog {
                     "inventory:item:read", "inventory:warehouse:read", "inventory:stock:menu",
                     "inventory:stock:read"),
             "PURCHASE", Set.of("workspace:menu", "purchase:directory", "purchase:supplier:menu",
-                    "purchase:supplier:read", "purchase:supplier:write", "inventory:item:read",
+                    "purchase:supplier:read", "purchase:supplier:write", "purchase:order:menu",
+                    "purchase:order:read", "purchase:order:write", "inventory:item:read",
                     "inventory:warehouse:read", "inventory:directory", "inventory:stock:menu",
                     "inventory:stock:read"),
-            "WAREHOUSE", Set.of("workspace:menu", "inventory:directory", "inventory:item:menu",
+            "WAREHOUSE", Set.of("workspace:menu", "crm:directory", "sales:order:menu", "sales:order:read",
+                    "sales:shipment:write", "purchase:directory", "purchase:order:menu", "purchase:order:read",
+                    "purchase:receipt:write", "inventory:directory", "inventory:item:menu",
                     "inventory:item:read", "inventory:item:write", "inventory:warehouse:menu",
                     "inventory:warehouse:read", "inventory:warehouse:write", "inventory:stock:menu",
                     "inventory:stock:read"),
             "PRODUCTION", Set.of("workspace:menu", "mes:directory", "mes:bom:menu", "mes:bom:read",
                     "mes:bom:write", "inventory:item:read", "inventory:warehouse:read", "inventory:directory",
                     "inventory:stock:menu", "inventory:stock:read"),
-            "FINANCE", Set.of("workspace:menu", "finance:read", "finance:write")
+            "FINANCE", Set.of("workspace:menu", "finance:directory", "finance:menu", "finance:read", "finance:write")
     );
 
     private PermissionCatalog() {

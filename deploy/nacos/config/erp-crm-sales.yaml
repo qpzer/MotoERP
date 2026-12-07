@@ -1,2 +1,14 @@
 erp:
   service-name: erp-crm-sales
+spring:
+  cloud:
+    function:
+      definition: salesCompletedResultConsumer;salesFailedResultConsumer
+    stream:
+      bindings:
+        salesCompletedResultConsumer-in-0:
+          destination: erp-sales-shipment-completed
+          group: erp-crm-sales-shipment-completed
+        salesFailedResultConsumer-in-0:
+          destination: erp-sales-shipment-failed
+          group: erp-crm-sales-shipment-failed

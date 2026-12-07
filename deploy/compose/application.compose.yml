@@ -225,8 +225,8 @@ services:
         condition: service_healthy
       sentinel:
         condition: service_started
-    mem_limit: 384m
-    memswap_limit: 384m
+    mem_limit: 512m
+    memswap_limit: 512m
     cpus: 0.4
     pids_limit: 256
     healthcheck:
@@ -327,8 +327,8 @@ services:
         condition: service_healthy
       sentinel:
         condition: service_started
-    mem_limit: 384m
-    memswap_limit: 384m
+    mem_limit: 512m
+    memswap_limit: 512m
     cpus: 0.4
     pids_limit: 256
     healthcheck:

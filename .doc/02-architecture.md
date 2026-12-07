@@ -212,7 +212,7 @@ motoErp/
 - 中继使用同步发送结果确认 Broker 是否接收；发送成功但本地标记失败时允许重复投递。
 - Outbox 同时持久化稳定的 `event_id`、`trace_id` 和创建时的 `traceparent`；重投复用同一事件身份、完整信封和 `traceId`，但 SCA RocketMQ Binder 每次实际发送会生成新的 `spanId`，wire `traceparent` 的 `spanId` 可以变化，不能把逐字节不变当作验收条件。消费端始终恢复同一 `traceId`，结果事件使用新 `eventId` 并沿用该 `traceId`。
 - P1 验证 RocketMQ 的 `traceparent` 显式传递与消费端上下文恢复，不能假设 Binder 自动完成；具体规则见 `03-data-api-consistency.md` 第 6～7 节。
-- 业务校验失败产生失败结果事件；系统异常抛出并交由 MQ 重试，不能把系统异常吞掉后标记成功。
+- 业务校验失败产生失败结果事件；库存消费把业务操作放在外层消息事务的嵌套保存点中，失败时只回滚库存操作，再提交 Inbox 与失败结果 Outbox；系统异常抛出并回滚整个消费事务，交由 MQ 重试，不能把系统异常吞掉后标记成功。
 
 ### 7.3 Nacos 配置
 
@@ -307,4 +307,14 @@ Outbox 解决业务提交与消息发送之间的原子性，Inbox 和业务唯�
 - 库存预占按 `(requestId, ownerLineId)` 和 `(ownerType, ownerId, ownerLineId)` 防重。同一整单的全部行共享 `requestId`；预占/释放均整组校验、固定顺序更新并追加流水，任何一行失败整单回滚。库存可用量始终由在手量减预占量计算。
 - 期初库存只能由 Inventory 服务自己的固定演示初始化器写入，不使用跨 Schema SQL 或通用公开加库存接口。固定数据以稳定请求号和流水唯一约束防重，显式配置 `ERP_DEMO_OPENING_STOCK_ENABLED=true` 才执行。
 - AC-03 故障开关只接受管理员 `demo:fault:write` 权限，并要求 `ERP_DEMO_ENABLED=true`。开关默认关闭、重启复位，在库存预占完成后和销售本地提交前抛出异常；确认链路不写 Outbox。正常业务路径不依赖故障开关，也不返回模拟成功。
-- 本阶段仅交付商机 → 草稿 → 确认预占/取消释放。`shipment_instruction`、发货事件、采购收货、财务和 MQ 消费仍属后续阶段。
+- 本阶段交付商机 → 草稿 → 确认预占/取消释放；后续发货、采购收货、财务和 MQ 消费的实际实现见第 15 节。
+
+## 15. 阶段 4 实现约束
+
+- `erp-common` 只承载事件信封校验、Outbox/Inbox JDBC 技术组件、W3C 上下文恢复与定时中继，不共享业务实体或跨服务 Mapper。每个服务仍使用自己的 Schema 和业务 DTO。
+- Outbox 在业务本地事务内保存完整信封、UUID `eventId`、当前 `traceId/traceparent` 和 `message_key`。中继每 2 秒同步投递到期 `NEW` 记录，失败保留并退避；`message_key` 固定为发货/收货业务单号。重投不重新生成事件或信封。
+- Sales、Purchase、Inventory 各有 Outbox/Inbox；Accounting 只有 Inbox。固定函数和组名写入各服务 Nacos 配置，销售/采购结果与会计完成事件使用不同消费组。Broker 侧异常重试最多 2 次，随后进入原消费组 DLQ；业务失败不进入无效重试。
+- 库存业务操作使用消费外层事务中的嵌套保存点：可预期业务失败只回滚库存操作，失败结果与 Inbox 正常提交；未知异常回滚整个消费事务。流水以命令 `eventId` 为 `requestId`，并以“业务类型 + 指令 ID + 动作 + 行号”的表达式唯一索引兜底，支持多行整单。
+- 发货/收货 API 返回 202 和 `PROCESSING`；最终结果只由事件更新。旧指令结果通过当前指令指针识别，不覆盖新指令终态。会计按完成事件金额快照入账，核销使用行锁、版本和余额条件更新。
+- P4 权限细分：`sales:shipment:write` 和 `purchase:receipt:write` 授予 WAREHOUSE；SALES/PURCHASE 保留各自订单维护权限，FINANCE 使用 `finance:read/write` 和 `/finance` 菜单。Gateway 对无实例、超时等异常也输出统一错误和有效 traceId。
+- `scripts/rocketmq-event-tool.sh` 是受控 VM 内的演示工具，读取所属 Schema 的 Outbox 或 DLQ 原消息，不提供公开库存写入接口。`scripts/p4-smoke.sh` 覆盖 AC-02、AC-04、AC-05 及失败/重投/DLQ，但会写入验收数据、停启会计并短暂暂停 MySQL，只能在演示 VM 执行。

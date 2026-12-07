@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 FROM node:26.13.0-alpine AS build
 WORKDIR /app
 

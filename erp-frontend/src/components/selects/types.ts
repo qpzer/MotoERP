@@ -1,4 +1,4 @@
-export type EntityKind = 'customer' | 'item' | 'warehouse'
+export type EntityKind = 'customer' | 'supplier' | 'item' | 'warehouse'
 
 export interface EntityOption {
   id: number

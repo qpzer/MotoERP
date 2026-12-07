@@ -49,6 +49,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '供应商管理', permission: 'purchase:supplier:read' },
       },
       {
+        path: 'purchase-orders',
+        name: 'purchase-orders',
+        component: () => import('../views/PurchaseOrdersView.vue'),
+        meta: { title: '采购订单', permission: 'purchase:order:read' },
+      },
+      {
         path: 'items',
         name: 'items',
         component: () => import('../views/ItemsView.vue'),
@@ -95,6 +101,12 @@ const routes: RouteRecordRaw[] = [
         name: 'stocks',
         component: () => import('../views/StocksView.vue'),
         meta: { title: '库存查询', permission: 'inventory:stock:read' },
+      },
+      {
+        path: 'finance',
+        name: 'finance',
+        component: () => import('../views/FinanceView.vue'),
+        meta: { title: '财务', permission: 'finance:read' },
       },
       {
         path: 'demos',

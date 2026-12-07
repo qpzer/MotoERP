@@ -21,4 +21,17 @@ public interface SalesOrderMapper extends BaseMapper<SalesOrder> {
     })
     int transitionStatus(@Param("id") long id, @Param("fromStatus") String fromStatus,
                          @Param("toStatus") String toStatus, @Param("version") Integer version);
+
+    @Update("UPDATE sales_order SET status = 'SHIPPING', current_shipment_id = #{shipmentId}, "
+            + "last_error = NULL, version = version + 1, updated_at = UTC_TIMESTAMP(6) "
+            + "WHERE id = #{id} AND status = 'CONFIRMED' AND version = #{version}")
+    int startShipping(@Param("id") long id, @Param("version") int version, @Param("shipmentId") long shipmentId);
+
+    @Update("UPDATE sales_order SET status = #{status}, last_error = #{error}, "
+            + "version = version + 1, updated_at = UTC_TIMESTAMP(6) "
+            + "WHERE id = #{id} AND status = 'SHIPPING' AND current_shipment_id = #{shipmentId} "
+            + "AND version = #{version}")
+    int finishShipping(@Param("id") long id, @Param("version") int version,
+                       @Param("shipmentId") long shipmentId, @Param("status") String status,
+                       @Param("error") String error);
 }

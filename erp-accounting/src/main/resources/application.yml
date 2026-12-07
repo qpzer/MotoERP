@@ -29,6 +29,8 @@ spring:
       import-check:
         enabled: true
   cloud:
+    function:
+      definition: salesCompletedAccountingConsumer;purchaseCompletedAccountingConsumer
     nacos:
       server-addr: ${NACOS_SERVER_ADDR:nacos:8848}
       username: ${NACOS_USERNAME:}
@@ -48,6 +50,15 @@ spring:
         port: 8719
     stream:
       default-binder: rocketmq
+      bindings:
+        salesCompletedAccountingConsumer-in-0:
+          destination: ${ERP_SALES_SHIPMENT_COMPLETED_TOPIC:erp-sales-shipment-completed}
+          group: ${ERP_ACCOUNTING_SALES_COMPLETED_GROUP:erp-accounting-sales-shipment-completed}
+          content-type: application/json
+        purchaseCompletedAccountingConsumer-in-0:
+          destination: ${ERP_PURCHASE_RECEIPT_COMPLETED_TOPIC:erp-purchase-receipt-completed}
+          group: ${ERP_ACCOUNTING_PURCHASE_COMPLETED_GROUP:erp-accounting-purchase-receipt-completed}
+          content-type: application/json
       rocketmq:
         binder:
           name-server: ${ROCKETMQ_NAMESERVER:rocketmq-nameserver:9876}
@@ -80,6 +91,11 @@ spring:
 erp:
   idempotency:
     enabled: true
+  messaging:
+    inbox:
+      enabled: true
+    outbox:
+      enabled: false
 
 mybatis-plus:
   configuration:

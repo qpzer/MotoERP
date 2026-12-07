@@ -40,6 +40,59 @@ const reservationTypes: Record<string, TagType> = {
   RELEASED: 'info',
 }
 
+const purchaseOrderLabels: Record<string, string> = {
+  DRAFT: '草稿',
+  APPROVED: '已审批',
+  RECEIVING: '收货中',
+  RECEIVED: '已收货',
+  CANCELLED: '已取消',
+}
+
+const purchaseOrderTypes: Record<string, TagType> = {
+  DRAFT: 'info',
+  APPROVED: 'primary',
+  RECEIVING: 'warning',
+  RECEIVED: 'success',
+  CANCELLED: 'danger',
+}
+
+const instructionLabels: Record<string, string> = {
+  PROCESSING: '处理中',
+  SUCCEEDED: '已完成',
+  FAILED: '失败',
+}
+
+const instructionTypes: Record<string, TagType> = {
+  PROCESSING: 'warning',
+  SUCCEEDED: 'success',
+  FAILED: 'danger',
+}
+
+const financeLabels: Record<string, string> = {
+  OPEN: '未核销',
+  PARTIALLY_SETTLED: '部分核销',
+  SETTLED: '已结清',
+}
+
+const financeTypes: Record<string, TagType> = {
+  OPEN: 'warning',
+  PARTIALLY_SETTLED: 'primary',
+  SETTLED: 'success',
+}
+
+const settlementTypeLabels: Record<string, string> = {
+  RECEIPT: '收款',
+  PAYMENT: '付款',
+}
+
+const settlementMethodLabels: Record<string, string> = {
+  BANK_TRANSFER: '银行转账',
+  CASH: '现金',
+  ALIPAY: '支付宝',
+  WECHAT: '微信',
+  OTHER: '其他',
+}
+
 const movementLabels: Record<string, string> = {
   SALES_RESERVE: '销售预占',
   SALES_RELEASE: '销售释放',
@@ -87,6 +140,42 @@ export function reservationStatusLabel(value: string): string {
 
 export function reservationStatusType(value: string): TagType {
   return typeOf(reservationTypes, value, 'info')
+}
+
+export function purchaseOrderStatusLabel(value: string): string {
+  return labelOf(purchaseOrderLabels, value)
+}
+
+export function purchaseOrderStatusType(value: string): TagType {
+  return typeOf(purchaseOrderTypes, value, 'info')
+}
+
+export function instructionStatusLabel(value: string): string {
+  return labelOf(instructionLabels, value)
+}
+
+export function instructionStatusType(value: string): TagType {
+  return typeOf(instructionTypes, value, 'info')
+}
+
+export function financeStatusLabel(value: string): string {
+  return labelOf(financeLabels, value)
+}
+
+export function financeStatusType(value: string): TagType {
+  return typeOf(financeTypes, value, 'info')
+}
+
+export function settlementTypeLabel(value: string): string {
+  return labelOf(settlementTypeLabels, value)
+}
+
+export function settlementMethodLabel(value: string): string {
+  return labelOf(settlementMethodLabels, value)
+}
+
+export function settlementMethodOptions(): Array<{ label: string; value: string }> {
+  return Object.entries(settlementMethodLabels).map(([value, label]) => ({ value, label }))
 }
 
 export function movementTypeLabel(value: string): string {

@@ -184,7 +184,7 @@ onMounted(() => {
       </p>
       <p class="muted-text">
         中间件学习入口保留在
-        <RouterLink class="text-link" to="/demos">/demos</RouterLink>，不表示发货、采购、生产、财务等后续功能已实现。
+        <RouterLink class="text-link" to="/demos">/demos</RouterLink>；该页不代表组件健康。生产订单与业务看板仍属于阶段 5。
       </p>
     </ElCard>
   </section>

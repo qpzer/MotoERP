@@ -1,3 +1,4 @@
 com.motoerp.common.web.ErpCommonWebAutoConfiguration
 com.motoerp.common.security.ErpSecurityAutoConfiguration
 com.motoerp.common.idempotency.IdempotencyAutoConfiguration
+com.motoerp.common.event.MessagingAutoConfiguration

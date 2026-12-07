@@ -99,6 +99,11 @@ seata:
 erp:
   idempotency:
     enabled: true
+  messaging:
+    inbox:
+      enabled: true
+    outbox:
+      enabled: true
 
 mybatis-plus:
   configuration:

@@ -41,6 +41,17 @@ spring:
         password: ${SPRING_CLOUD_NACOS_DISCOVERY_PASSWORD:${NACOS_PASSWORD:}}
         fail-fast: true
         register-enabled: true
+    loadbalancer:
+      nacos:
+        enabled: true
+    openfeign:
+      micrometer:
+        enabled: true
+      client:
+        config:
+          default:
+            connect-timeout: 2000
+            read-timeout: 5000
     sentinel:
       eager: true
       transport:
@@ -80,6 +91,11 @@ spring:
 erp:
   idempotency:
     enabled: true
+  messaging:
+    inbox:
+      enabled: true
+    outbox:
+      enabled: true
 
 mybatis-plus:
   configuration:

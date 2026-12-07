@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElOption, ElSelect } from 'element-plus'
-import { customerApi, itemApi, warehouseApi } from '../../api/masterdata'
+import { customerApi, itemApi, supplierApi, warehouseApi } from '../../api/masterdata'
 import type { MasterRecord, PageResult } from '../../api/types'
 import { notifyApiError } from '../../utils/notify'
 import type { EntityKind, EntityOption } from './types'
@@ -35,6 +35,9 @@ let searchTimer: number | undefined
 const defaultPlaceholder = computed(() => {
   if (props.entity === 'customer') {
     return '搜索客户编码或名称'
+  }
+  if (props.entity === 'supplier') {
+    return '搜索供应商编码或名称'
   }
   if (props.entity === 'warehouse') {
     return '搜索仓库编码或名称'
@@ -107,6 +110,9 @@ function loadPage(keyword: string): Promise<PageResult<MasterRecord>> {
   }
   if (props.entity === 'customer') {
     return customerApi.list(query)
+  }
+  if (props.entity === 'supplier') {
+    return supplierApi.list(query)
   }
   if (props.entity === 'warehouse') {
     return warehouseApi.list(query)

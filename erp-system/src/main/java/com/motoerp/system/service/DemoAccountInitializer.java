@@ -84,6 +84,12 @@ public class DemoAccountInitializer implements ApplicationRunner {
                 permission.setSort(seed.sort());
                 permission.setParentId(seed.parentCode() == null ? null : permissionIds.get(seed.parentCode()));
                 permissions.insert(permission);
+            } else {
+                Long parentId = seed.parentCode() == null ? null : permissionIds.get(seed.parentCode());
+                if (!java.util.Objects.equals(permission.getParentId(), parentId)) {
+                    permission.setParentId(parentId);
+                    permissions.updateById(permission);
+                }
             }
             permissionIds.put(permission.getCode(), permission.getId());
         }

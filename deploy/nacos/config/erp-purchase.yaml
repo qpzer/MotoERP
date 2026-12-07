@@ -1,2 +1,14 @@
 erp:
   service-name: erp-purchase
+spring:
+  cloud:
+    function:
+      definition: purchaseCompletedResultConsumer;purchaseFailedResultConsumer
+    stream:
+      bindings:
+        purchaseCompletedResultConsumer-in-0:
+          destination: erp-purchase-receipt-completed
+          group: erp-purchase-receipt-completed-purchase
+        purchaseFailedResultConsumer-in-0:
+          destination: erp-purchase-receipt-failed
+          group: erp-purchase-receipt-failed-purchase
