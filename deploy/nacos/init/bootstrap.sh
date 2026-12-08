@@ -79,17 +79,21 @@ else
 fi
 
 shopt -s nullglob
-config_files=("$CONFIG_DIR"/*.yaml)
-[ "${#config_files[@]}" -gt 0 ] || fail "no Nacos YAML files found in $CONFIG_DIR"
+config_files=("$CONFIG_DIR"/*.yaml "$CONFIG_DIR"/*.json)
+[ "${#config_files[@]}" -gt 0 ] || fail "no Nacos YAML or JSON files found in $CONFIG_DIR"
 
 for config_file in "${config_files[@]}"; do
     data_id="$(basename "$config_file")"
+    case "$data_id" in
+        *.json) config_type="json" ;;
+        *) config_type="yaml" ;;
+    esac
     publish_body="$(curl -sS -X POST "$BASE_URL/v3/admin/cs/config" \
         -H "$identity_header" \
         --data-urlencode "dataId=$data_id" \
         --data-urlencode "groupName=$GROUP" \
         --data-urlencode "namespaceId=$NAMESPACE_ID" \
-        --data-urlencode "type=yaml" \
+        --data-urlencode "type=$config_type" \
         --data-urlencode "content@$config_file")"
     printf '%s' "$publish_body" | grep -q '"code":[[:space:]]*0' \
         || fail "publishing $data_id failed: $publish_body"
@@ -103,7 +107,13 @@ for config_file in "${config_files[@]}"; do
         || fail "reading back $data_id failed: $read_body"
     printf '%s' "$read_body" | grep -q "erp" \
         || fail "read-back $data_id has unexpected content"
-    log "published and read back $data_id (group $GROUP, namespace $NAMESPACE_ID)"
+    case "$data_id" in
+        *sentinel*.json)
+            printf '%s' "$read_body" | grep -q "resource" \
+                || fail "read-back $data_id does not contain Sentinel rules"
+            ;;
+    esac
+    log "published and read back $data_id (type $config_type, group $GROUP, namespace $NAMESPACE_ID)"
 done
 
 log "Nacos bootstrap complete"

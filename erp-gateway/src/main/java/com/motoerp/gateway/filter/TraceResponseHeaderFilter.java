@@ -58,7 +58,7 @@ public class TraceResponseHeaderFilter implements WebFilter, Ordered {
         return chain.filter(exchange);
     }
 
-    static String currentTraceId(ServerWebExchange exchange) {
+    public static String currentTraceId(ServerWebExchange exchange) {
         String captured = exchange.getAttribute(CAPTURED_TRACEPARENT);
         if (captured != null) {
             Optional<Traceparent> parsed = Traceparent.parse(captured);

@@ -61,6 +61,7 @@ const keyword = ref('')
 const sort = ref(sortOptions[0].value)
 const loading = ref(false)
 const loadError = ref<ApiError | null>(null)
+const hasLoaded = ref(false)
 
 const roles = ref<RoleRow[]>([])
 const rolesLoading = ref(false)
@@ -91,6 +92,13 @@ const roleSaveKey = ref('')
 const dialogTitle = computed(() =>
   dialogMode.value === 'create' ? '新建用户' : '编辑用户',
 )
+
+const emptyText = computed(() => {
+  if (loadError.value) {
+    return '用户加载失败'
+  }
+  return hasLoaded.value ? '暂无用户数据' : '正在加载用户'
+})
 
 function validatePassword(
   _rule: unknown,
@@ -160,6 +168,7 @@ async function loadUsers(): Promise<void> {
     })
     rows.value = result.content
     total.value = result.total
+    hasLoaded.value = true
   } catch (error) {
     loadError.value = toApiError(error)
     notifyApiError(error)
@@ -230,6 +239,9 @@ function openEdit(row: unknown): void {
 }
 
 async function submit(): Promise<void> {
+  if (saving.value) {
+    return
+  }
   const formInstance = formRef.value
   if (!formInstance) {
     return
@@ -294,7 +306,7 @@ function openRoleDialog(row: unknown): void {
 }
 
 async function saveRoles(): Promise<void> {
-  if (!roleTarget.value) {
+  if (roleSaving.value || !roleTarget.value) {
     return
   }
   roleSaving.value = true
@@ -385,7 +397,7 @@ function statusTagType(value: string): 'success' | 'info' {
         v-loading="loading"
         :data="rows"
         row-key="id"
-        empty-text="暂无用户数据"
+        :empty-text="emptyText"
         class="data-table"
       >
         <ElTableColumn prop="username" label="用户名" min-width="130">

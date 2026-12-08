@@ -68,6 +68,7 @@ const sortOptions = [
 
 const auth = useAuthStore()
 const canWrite = computed(() => auth.hasAuthority('crm:opportunity:write'))
+const canReadCustomer = computed(() => auth.hasAuthority('crm:customer:read'))
 
 const rows = ref<OpportunityRecord[]>([])
 const total = ref(0)
@@ -155,10 +156,15 @@ const rules: FormRules = {
 
 onMounted(() => {
   void loadOpportunities()
-  void loadCustomerCatalog()
+  if (canReadCustomer.value) {
+    void loadCustomerCatalog()
+  }
 })
 
 async function loadCustomerCatalog(): Promise<void> {
+  if (!canReadCustomer.value) {
+    return
+  }
   try {
     const result = await customerApi.list({
       page: 1,
@@ -275,6 +281,9 @@ async function openEdit(row: unknown): Promise<void> {
 }
 
 async function submit(): Promise<void> {
+  if (saving.value) {
+    return
+  }
   const formInstance = formRef.value
   if (!formInstance || form.customerId === null) {
     return
@@ -403,6 +412,9 @@ async function openConvert(row: unknown): Promise<void> {
 }
 
 async function submitConvert(): Promise<void> {
+  if (convertSaving.value) {
+    return
+  }
   const target = convertTarget.value
   if (!target) {
     return
@@ -478,6 +490,7 @@ function handleConvertClosed(): void {
             @keyup.enter="search"
           />
           <RemoteEntitySelect
+            v-if="canReadCustomer"
             v-model="customerId"
             entity="customer"
             placeholder="全部客户"
@@ -634,12 +647,22 @@ function handleConvertClosed(): void {
           <ElCol :xs="24" :sm="12">
             <ElFormItem label="客户" prop="customerId">
               <RemoteEntitySelect
+                v-if="canReadCustomer"
                 v-model="form.customerId"
                 entity="customer"
                 :fallback="customerFallback"
                 :disabled="saving"
                 placeholder="选择客户"
               />
+              <ElAlert
+                v-else
+                type="info"
+                :closable="false"
+                show-icon
+                title="缺少客户查询权限"
+              >
+                当前账号缺少 crm:customer:read，无法查询或选择客户，本页不会主动请求客户列表。
+              </ElAlert>
             </ElFormItem>
           </ElCol>
           <ElCol :xs="24" :sm="12">

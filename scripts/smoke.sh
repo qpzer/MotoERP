@@ -352,6 +352,12 @@ done
 printf 'nacos-services=6\n'
 SH
 
+log "checking published Sentinel gateway flow and Sales degrade JSON rules"
+[ -x "$ROOT_DIR/scripts/p6-state-check.sh" ] \
+    || fail "scripts/p6-state-check.sh is missing or not executable"
+"$ROOT_DIR/scripts/p6-state-check.sh"
+log "  two Sentinel JSON rules are published with the expected resources and thresholds; Sales delay is 0"
+
 log "checking MySQL 9.7.4 and the seven schemas"
 mysql_version="$(db_scalar 'SELECT VERSION()')"
 case "$mysql_version" in
@@ -753,6 +759,7 @@ export SMOKE_P2_SUMMARY="$TMP_DIR/p2-summary"
 export SMOKE_P3_SUMMARY="$TMP_DIR/p3-summary"
 export SMOKE_P4_SUMMARY="$TMP_DIR/p4-summary"
 export SMOKE_P5_SUMMARY="$TMP_DIR/p5-summary"
+export SMOKE_P6_SUMMARY="$TMP_DIR/p6-summary"
 export SMOKE_P3_STATE="$TMP_DIR/p3-state"
 export SMOKE_COMPOSE_FILE="$COMPOSE_FILE"
 export SMOKE_PROJECT="$PROJECT"
@@ -3223,6 +3230,11 @@ if compose logs --no-color 2>&1 | grep -qiE '\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{5
 fi
 log "  no generated passwords, BCrypt hashes, Bearer JWTs or PEM private keys in logs"
 
+log "checking application and Sentinel datasource log hygiene"
+[ -x "$ROOT_DIR/scripts/p6-log-check.sh" ] \
+    || fail "scripts/p6-log-check.sh is missing or not executable"
+"$ROOT_DIR/scripts/p6-log-check.sh"
+
 log "checking that the JWT private key is mounted only into erp-system"
 compose exec -T erp-system sh -c 'test -f /run/secrets/erp-jwt-private.pem' \
     || fail "erp-system does not have the JWT private key mounted" erp-system
@@ -3279,6 +3291,10 @@ log "checking Sentinel dashboard authentication and six registered applications"
 EXPECTED_SENTINEL_APPS="erp-gateway,erp-system,erp-crm-sales,erp-purchase,erp-inventory-mes,erp-accounting" \
     "$ROOT_DIR/scripts/sentinel-smoke.sh"
 
+log "checking P6 integrity, real Sentinel acceptance and six-service recovery"
+[ -x "$ROOT_DIR/scripts/p6-smoke.sh" ] || fail "scripts/p6-smoke.sh is missing or not executable"
+"$ROOT_DIR/scripts/p6-smoke.sh"
+
 log "checking console and internal port convergence"
 assert_loopback_mapping nacos 8080 127.0.0.1:8848
 assert_loopback_mapping seata-console 8081 127.0.0.1:7091
@@ -3315,24 +3331,42 @@ for port in 5173 8080; do
 done
 log "  frontend 5173 and gateway 8080 listen only on the two VM addresses"
 
+log "checking final 16 container health and restored P6 terminal state"
+for service in mysql redis nacos seata seata-console rocketmq-nameserver rocketmq-broker rocketmq-proxy \
+    sentinel erp-gateway erp-system erp-crm-sales erp-purchase erp-inventory-mes erp-accounting erp-frontend; do
+    container="$(compose ps -q "$service" | head -n 1)"
+    [ -n "$container" ] || fail "container $service is not running at the end of the smoke run" "$service"
+    health="$(docker inspect --format \
+        '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container" 2>/dev/null || true)"
+    [ "$health" = "healthy" ] || fail "container $service is $health at the end of the smoke run" "$service"
+done
+running_count="$(compose ps --status running --services | grep -c . || true)"
+[ "$running_count" = "16" ] || fail "expected 16 running project services, found ${running_count:-0}"
+log "  16 containers are running and healthy"
+"$ROOT_DIR/scripts/p6-state-check.sh"
+"$ROOT_DIR/scripts/p6-log-check.sh"
+
 p2_summary="$(cat "$SMOKE_P2_SUMMARY" 2>/dev/null || true)"
 p3_summary="$(cat "$SMOKE_P3_SUMMARY" 2>/dev/null || true)"
 p4_summary="$(cat "$SMOKE_P4_SUMMARY" 2>/dev/null || true)"
 p5_summary="$(cat "$SMOKE_P5_SUMMARY" 2>/dev/null || true)"
+p6_summary="$(cat "$SMOKE_P6_SUMMARY" 2>/dev/null || true)"
 cat <<EOF
 MotoERP smoke passed:
   frontend     http://$PRIMARY_ADDRESS:5173, http://$SECONDARY_ADDRESS:5173
   gateway      http://$PRIMARY_ADDRESS:8080, http://$SECONDARY_ADDRESS:8080
   Nginx        /api/health and /api proxy verified on both addresses
   CORS         both frontend origins allowed; strict rejection verified
-  Nacos        7 configs readable, 6 applications registered in erp-local/MOTO_ERP
+  Nacos        7 configs and 2 Sentinel JSON rules readable; 6 applications registered in erp-local/MOTO_ERP
   MySQL        $mysql_version with 7 schemas
   P2           ${p2_summary:-not-run}
   P3           ${p3_summary:-not-run}
   P4           ${p4_summary:-not-run}
   P5           ${p5_summary:-not-run}
+  P6           ${p6_summary:-not-run}
   RocketMQ     real CLI send/receive and Proxy checks passed
   Seata        console page and login API passed on 127.0.0.1:7091
   Sentinel     real login/session/app API passed; six services visible
   Ports        consoles loopback-only; internal ports not published
+  Containers   16 running and healthy; Sales slow-query-delay-ms restored to 0
 EOF

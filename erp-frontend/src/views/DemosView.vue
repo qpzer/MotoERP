@@ -40,7 +40,7 @@ const stages = [
   { label: 'CRM、销售订单与库存 AT', value: '阶段 3 · 前端已提供' },
   { label: '采购、发货与财务', value: '阶段 4 · 已提供' },
   { label: '生产与看板', value: '阶段 5 · 已提供' },
-  { label: '容错与演示手册', value: '阶段 6 · 后续' },
+  { label: '容错与演示手册', value: '阶段 6 · 容错、脚本与演示' },
 ]
 </script>
 
@@ -54,7 +54,7 @@ const stages = [
           生产订单和业务看板页面；实际可见范围取决于当前账号的后端权限。本页不会伪造业务结果。
         </p>
       </div>
-      <ElTag type="info" effect="plain">阶段 1 学习入口</ElTag>
+      <ElTag type="info" effect="plain">中间件学习入口</ElTag>
     </div>
 
     <ElAlert

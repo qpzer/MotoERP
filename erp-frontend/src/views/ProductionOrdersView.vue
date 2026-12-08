@@ -404,6 +404,9 @@ function handleDialogClosed(): void {
 }
 
 async function submit(): Promise<void> {
+  if (saving.value) {
+    return
+  }
   const formInstance = formRef.value
   if (!formInstance) {
     return

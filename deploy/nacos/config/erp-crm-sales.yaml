@@ -1,7 +1,22 @@
 erp:
   service-name: erp-crm-sales
+  demo:
+    sentinel:
+      slow-query-delay-ms: 0
 spring:
   cloud:
+    sentinel:
+      datasource:
+        sales-degrade:
+          nacos:
+            server-addr: ${NACOS_SERVER_ADDR:nacos:8848}
+            namespace: ${SPRING_CLOUD_NACOS_CONFIG_NAMESPACE:erp-local}
+            group-id: ${SPRING_CLOUD_NACOS_CONFIG_GROUP:MOTO_ERP}
+            username: ${NACOS_USERNAME:}
+            password: ${NACOS_PASSWORD:}
+            data-id: erp-crm-sales-sentinel-degrade.json
+            data-type: json
+            rule-type: degrade
     function:
       definition: salesCompletedResultConsumer;salesFailedResultConsumer
     stream:

@@ -57,6 +57,9 @@ function safeRedirect(): string {
 }
 
 async function submit(): Promise<void> {
+  if (submitting.value) {
+    return
+  }
   const formInstance = formRef.value
   if (!formInstance) {
     return

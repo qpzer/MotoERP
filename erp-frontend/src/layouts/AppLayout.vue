@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { ElButton, ElDrawer, ElMessage, ElMessageBox, ElTag } from 'element-plus'
 import AppMenu from '../components/AppMenu.vue'
@@ -13,6 +13,13 @@ const router = useRouter()
 const auth = useAuthStore()
 const errorStore = useErrorStore()
 const drawerOpen = ref(false)
+
+watch(
+  () => route.fullPath,
+  () => {
+    errorStore.clear()
+  },
+)
 
 const pageTitle = computed(() => route.meta.title ?? 'MotoERP')
 const roleTags = computed(() => auth.roles.slice(0, 4))

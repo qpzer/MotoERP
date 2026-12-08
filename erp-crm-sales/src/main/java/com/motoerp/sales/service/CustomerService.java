@@ -1,5 +1,7 @@
 package com.motoerp.sales.service;
 
+import com.alibaba.csp.sentinel.annotation.SentinelResource;
+import com.alibaba.csp.sentinel.slots.block.BlockException;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -9,6 +11,7 @@ import com.motoerp.sales.api.CustomerDtos.CustomerRequest;
 import com.motoerp.sales.api.CustomerDtos.CustomerResponse;
 import com.motoerp.sales.domain.CrmCustomer;
 import com.motoerp.sales.mapper.CrmCustomerMapper;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.util.Locale;
@@ -17,12 +20,16 @@ import java.util.Locale;
 public class CustomerService {
 
     private final CrmCustomerMapper mapper;
+    private final SentinelSlowQueryDemo slowQueryDemo;
 
-    public CustomerService(CrmCustomerMapper mapper) {
+    public CustomerService(CrmCustomerMapper mapper, SentinelSlowQueryDemo slowQueryDemo) {
         this.mapper = mapper;
+        this.slowQueryDemo = slowQueryDemo;
     }
 
+    @SentinelResource(value = "erp-sales:customer:query", blockHandler = "customerQueryBlocked")
     public PageResult<CustomerResponse> list(int page, int size, String keyword, String status, String sort) {
+        slowQueryDemo.pauseIfConfigured();
         LambdaQueryWrapper<CrmCustomer> query = Wrappers.<CrmCustomer>lambdaQuery();
         if (keyword != null && !keyword.isBlank()) {
             String value = "%" + keyword.trim() + "%";
@@ -42,6 +49,12 @@ public class CustomerService {
         }
         Page<CrmCustomer> result = mapper.selectPage(new Page<>(page, size), query);
         return PageResult.of(result.getRecords().stream().map(this::response).toList(), page, size, result.getTotal());
+    }
+
+    public PageResult<CustomerResponse> customerQueryBlocked(int page, int size, String keyword, String status,
+                                                             String sort, BlockException ex) {
+        throw new BusinessException(HttpStatus.SERVICE_UNAVAILABLE, "DEPENDENCY_UNAVAILABLE",
+                "客户查询暂不可用，请稍后重试");
     }
 
     public CustomerResponse get(long id) {

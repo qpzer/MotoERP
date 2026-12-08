@@ -117,7 +117,7 @@
 
 构建与专项验收：`./mvnw -B clean verify` 全反应堆成功（仓库没有测试源码，Maven 的 “No tests to run” 不代表单元测试通过）；`ERP_MAVEN_MODE=verify ./scripts/start.sh` 退出码 0；修正前端过期阶段文案后 `npm run build` 成功（1775 模块），前端镜像内构建也通过。首次独立执行 `./scripts/p5-smoke.sh` 退出码 0，完成 153 个真实请求和 1107 项断言，覆盖权限、创建/编辑、幂等、版本冲突、并发下达、BOM 换版快照、取消、领料、完工、库存不足整单回滚、Outbox/财务无新增、看板对账以及分页筛选排序。真实 Chrome 157 完成 122 项 UI 断言、0 失败：主订单 `MO-20261207-3AF7201E`（id 8）使用 FG-001/WH-001、数量 1、BOM V1，经页面创建→下达→领料→完工；材料 MAT-001=2、MAT-002=1，下达预占 +2/+1，领料在手及预占各 -2/-1，完工 FG-001 在手 +1，形成 5 条流水和两条 CONSUMED 预占。FINANCE 看板四项财务和三项库存均与同源 API 一致，FINANCE 库存明细 API 返回 403、summary 返回 200，FINANCE 与 SALES 的生产页面/API 越权均返回 403；无 pageerror、console error 或意外 HTTP 错误，仅有两次预期 403 探测。中文、横向滚动和固定操作列已截图复核；临时运行库、驱动、profile、截图和报告均已清理，未纳入 Git；UI 验收产生的完成/取消记录按不物理删除约束保留，无残留未释放预占。
 
-**最终回归与资源：** `./scripts/smoke.sh` 退出码 0：P2=181 请求、P3=549 断言、P4=103 请求/421 断言、P5=150 请求/1090 断言；AC-02/03/04/05/06、会计停启恢复、MySQL 暂停恢复、事件重放/DLQ、RocketMQ 实际收发、Seata/Sentinel 控制台、双地址、CORS、7 Schema、无物理外键、最小权限、日志脱敏、私钥隔离和端口收敛均通过。16 个容器全部 healthy，当前所有容器 `OOMKilled=false`；13:30 部署以来内核无新增 OOM，`MemAvailable` 为 3654148 kB（约 3569 MiB），Swap 已用 73380 kB（约 71.7 MiB），根盘 115 GiB、剩余约 49 GiB；Seata `RestartCount=2` 为历史保留，其他历史重启计数不应概括为全程为零。migration 最高版本仍为 System V1、Sales V4、Purchase V3、Inventory V7、Accounting V2，无新增 migration。阶段 6 尚未开始，reset 脚本和 `06-demo-runbook.md` 仍不存在。
+**最终回归与资源：** `./scripts/smoke.sh` 退出码 0：P2=181 请求、P3=549 断言、P4=103 请求/421 断言、P5=150 请求/1090 断言；AC-02/03/04/05/06、会计停启恢复、MySQL 暂停恢复、事件重放/DLQ、RocketMQ 实际收发、Seata/Sentinel 控制台、双地址、CORS、7 Schema、无物理外键、最小权限、日志脱敏、私钥隔离和端口收敛均通过。16 个容器全部 healthy，当前所有容器 `OOMKilled=false`；13:30 部署以来内核无新增 OOM，`MemAvailable` 为 3654148 kB（约 3569 MiB），Swap 已用 73380 kB（约 71.7 MiB），根盘 115 GiB、剩余约 49 GiB；Seata `RestartCount=2` 为历史保留，其他历史重启计数不应概括为全程为零。migration 最高版本仍为 System V1、Sales V4、Purchase V3、Inventory V7、Accounting V2，无新增 migration。以上只记录 P5 阶段验收当时的结果；P6 的 reset 脚本和 `06-demo-runbook.md` 由后续阶段补齐并通过验收，见第 8 节。
 
 ## 8. 阶段 6：容错、运维脚本与面试交付
 
@@ -125,14 +125,22 @@
 
 | 状态 | ID | 依赖 | 任务与交付物 | 验收标准 |
 | --- | --- | --- | --- | --- |
-| [ ] | P6-01 | P5-04 | Sentinel 网关限流、查询慢调用熔断、Nacos 版本化规则 | AC-07 通过；写命令无假成功 Fallback；重启后规则仍可加载 |
-| [ ] | P6-02 | P5-04 | 启动、停止、初始化、重置、冒烟脚本、只读数据完整性核对 SQL 及 Compose 资源/日志限制 | 从干净环境按文档可启动；失败有明确提示；重置需确认且只影响本项目数据；核对 SQL 只报告异常，不自动补删数据 |
-| [ ] | P6-03 | P6-01、P6-02 | 全链路日志上下文、健康检查和单服务故障恢复检查 | 可用 traceId/订单号/eventId/XID 定位关键链路；敏感信息不泄露 |
-| [ ] | P6-04 | P6-02 | `06-demo-runbook.md`、演示数据说明、故障注入和面试讲解提纲 | 包含正常业务、AT 回滚、MQ 恢复/幂等、Sentinel、重置和常见排错；命令与真实文件一致 |
-| [ ] | P6-05 | P6-01～P6-04 | 前端细节、空状态/加载/错误处理、构建与启动体验整理 | 无阻断演示的前端错误；生产构建通过；浏览器只访问 Gateway |
-| [ ] | P6-06 | P6-01～P6-05 | AC-01～AC-08 全量回归及文档回写 | 标准后端/前端构建及真实业务/故障场景通过；数据库无外键约束、非法逻辑引用被服务拒绝且核对无异常；文档无过期描述 |
+| [x] | P6-01 | P5-04 | Sentinel 网关限流、查询慢调用熔断、Nacos 版本化规则 | AC-07 通过；写命令无假成功 Fallback；重启后规则仍可加载 |
+| [x] | P6-02 | P5-04 | 启动、停止、初始化、重置、冒烟脚本、只读数据完整性核对 SQL 及 Compose 资源/日志限制 | 从干净环境按文档可启动；失败有明确提示；重置需确认且只影响本项目数据；核对 SQL 只报告异常，不自动补删数据 |
+| [x] | P6-03 | P6-01、P6-02 | 全链路日志上下文、健康检查和单服务故障恢复检查 | 可用 traceId/订单号/eventId/XID 定位关键链路；敏感信息不泄露 |
+| [x] | P6-04 | P6-02 | `06-demo-runbook.md`、演示数据说明、故障注入和面试讲解提纲 | 包含正常业务、AT 回滚、MQ 恢复/幂等、Sentinel、重置和常见排错；命令与真实文件一致 |
+| [x] | P6-05 | P6-01～P6-04 | 前端细节、空状态/加载/错误处理、构建与启动体验整理 | 无阻断演示的前端错误；生产构建通过；浏览器只访问 Gateway |
+| [x] | P6-06 | P6-01～P6-05 | AC-01～AC-08 全量回归及文档回写 | 标准后端/前端构建及真实业务/故障场景通过；数据库无外键约束、非法逻辑引用被服务拒绝且核对无异常；文档无过期描述 |
 
-**最终出口：** AC-01～AC-08 全部通过，演示手册可独立指导另一位开发者启动和讲解项目。
+**P6 验收结果（2026-12-08）：** P6-01～P6-06 均已完成。根 `./scripts/smoke.sh` 退出码 0（任务 `bash-dt6mp7a1`），本次为完整 P2～P6 回归，不是只跑 P6。P2 完成 181 个真实请求（accounts=6、masterdata=6、bom_creates=9、forbidden=4、logout=1、concurrent_bom_pairs=3、concurrent_idempotency=ok）；P3 完成 549 项断言（direct_orders_created=6、contacts=3、opportunities=4、followups=1），AC-03 真实 Seata AT 回滚通过，ac03_order=12、ac03_xid=present、fixed_trace=82e3daea9cfd989cdd336c2a7e257176；P4 完成 101 个真实请求、415 项断言（salesOrder=14、purchaseOrder=5、accountingRecovery=passed、replayConflictDlq=passed、failureRetry=passed），AC-02/04/05 既有路径通过；P5 完成 150 个真实请求、1098 项断言（purchaseOrder=7、productionOrder=5、releasedCancelOrder=6、insufficientOrder=8、dashboard=matched、inventorySummary=matched），AC-06 通过；P6 摘要为 integrity=pass reference=pass sentinel=pass rules=2 slow-query=0 log-hygiene=pass recovery=6-services。
+
+P6 细节：163 项完整性检查 0 异常，覆盖 5 个业务 Schema、41 张要求业务表；非法逻辑引用 20 请求/168 断言，缺失供应商/仓库/产品、联系人客户不存在、应收应付目标不存在、生产产品类型非法均按预期失败，无相关业务行落库，临时 P6REF 产品恢复为 COMPONENT、BOM 保持 ACTIVE；六服务停启 77 请求/234 断言，Gateway 停止时明确为 Nginx 上游错误；Sentinel 41 请求/180 断言，动态 Nacos 延迟 4.186 秒生效，slowCalls=7、rateLimited=15，详情窗口 {200:5,429:15}，慢调用熔断、写命令真实失败、窗口后恢复和规则恢复均通过；终态探针 5 请求/23 断言；两次严格日志检查均 `passwordAssignments=0 knownSecretHits=0 datasourceConfigLines=0`；RocketMQ 真实 CLI 收发和 Proxy 检查通过。根 smoke 中的 P6 恢复/Sentinel 使用 `P6_RESTART_SERVICES=0`，因为恢复演练已真实重启，不声称另有独立冷重建。
+
+构建、重置与 UI：此前已验收的 `ERP_MAVEN_MODE=clean-verify ./scripts/start.sh` 退出码 0，Maven BUILD SUCCESS、无测试源码；宿主和镜像前端 `npm run build` 均成功（1775 模块）。真实 reset dry-run/确认重建及完整性复核通过。Chrome 157 的 `p6ui-20261208072744` 为 79 PASS、0 SKIP、0 FAIL，角色分布 admin 29、sales 14、purchase 7、production 9、warehouse 11、finance 8；208 个 API 请求为 194×200、9×201、2×202、1×401、1×409、1×429，无 5xx，三个双击各只有 1 个 POST；无未处理 pageerror/console error，请求均同源 `/api`。临时 UI 文件、截图和字体配置已在验收后从本地临时目录清理，不纳入仓库。
+
+基础设施：双入口、Gateway 路由、CORS、Nacos 7 YAML + 2 Sentinel JSON、六服务注册、MySQL 9.7.4 七 Schema、无物理外键、最小权限、回滚式 DML、注销 PTTL、Redis 故障关闭、JWT/BCrypt/PEM 日志检查、私钥仅 System、Seata/Sentinel 控制台和端口收敛均通过；最终 16 个容器 healthy。验收后资源快照（不是容量保证）：16 容器均 running/healthy、`OOMKilled=false`；本次启动以来 `journalctl -k -b` 的 OOM 关键词检索无输出；`free -h` 为 9.7 GiB 总内存、5.9 GiB used、3.8 GiB available，Swap 4.0 GiB、used 411 MiB；`df -h /` 为 115G、已用 71G、可用 40G、65%。边界：仓库没有单元测试源码；合法验收历史按不物理删除约束保留；普通冒烟不自动执行 reset；单节点演示无高可用；P6 完成不等于生产级 ERP。
+
+**最终出口：** 2026-12-08 根回归退出码 0，AC-01～AC-08 既有路径全部通过，P6-01～P6-06 完成；演示手册可独立指导另一位开发者启动和讲解项目。该结论只覆盖当前单节点演示范围，不代表生产级 ERP 或高可用部署。
 
 ## 9. 需求到阶段追踪
 

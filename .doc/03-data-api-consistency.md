@@ -31,7 +31,7 @@
 - 同 Schema 写入由所属服务在本地事务中校验目标及归属；唯一约束防止重复关联，乐观锁/条件更新防止状态并发冲突。跨服务一致性仍按第 6～9 节的事件、幂等和事务规则处理。
 - 被引用的主数据只停用不删除，以保留逻辑目标并维持历史可追溯。逻辑外键不能防止绕过应用的直接 SQL 写入，数据库账号仍须按服务隔离并限制权限。
 - 所有逻辑外键列及常用业务来源列必须显式建立索引；没有数据库外键自动带来的索引。唯一约束与查询索引分开评审，不重复建等价索引。
-- P6 提供只读完整性核对 SQL，检查孤儿引用、跨行归属不一致及关键数量/金额不变量；核对只报告异常，不自动补写或删除业务数据。
+- P6 提供只读完整性核对 SQL `deploy/mysql/checks/integrity.sql`，当前 163 项检查，覆盖同 Schema 和跨 Schema 的逻辑引用、归属、状态一致性、库存数量、财务金额、Outbox/Inbox 和幂等记录；核对只报告异常，不自动补写或删除业务数据。Sales Inbox 检查对没有生产方 Outbox 行的故意迟到事件只校验 UUID 和 `payload_hash` 格式，生产方事件存在时必须严格匹配消费者和事件类型。
 
 ### 2.2 `erp_system`：系统权限
 
@@ -729,7 +729,9 @@ on_hand_qty - reserved_qty >= 0
 }
 ```
 
-HTTP 状态语义：400 参数错误、401 未认证、403 无权限、404 资源不存在、409 状态/库存/幂等冲突、503 依赖暂不可用。业务错误不能只返回 HTTP 200 加错误文本。不支持的方法返回 405 和统一错误结构。
+HTTP 状态语义：400 参数错误、401 未认证、403 无权限、404 资源不存在、409 状态/库存/幂等冲突、429 网关限流、503 依赖暂不可用。业务错误不能只返回 HTTP 200 加错误文本。不支持的方法返回 405 和统一错误结构。
+
+429 只由 Gateway 的 Sentinel `gw-flow` 产生，错误码 `COMMON_RATE_LIMITED`，`data=null` 并带有效 `traceId`。503 `DEPENDENCY_UNAVAILABLE` 既用于 Redis/下游等依赖不可用，也用于 Sales 客户查询的慢调用熔断；查询熔断不改变写命令语义，写命令仍返回真实的 400/404/409 等业务错误，不得用降级结果伪装成功。
 
 P2 的客户、供应商、产品、仓库、BOM 创建及 BOM 生效/作废也要求 `Idempotency-Key`。首次创建返回 201，同 Key 同请求重放返回 200 和首次保存的数据；更新主数据必须携带当前 `version`，失败时返回 409。客户 `ownerId` 在创建时取认证主体 `sub`，更新时保留原负责人，不能通过请求体伪造跨服务用户引用。System 的用户、角色和关联分配使用本 Schema 事务及唯一约束，不使用其他业务的幂等表。
 
@@ -1088,7 +1090,8 @@ P3 全局事务补充：
 - `INV_STOCK_NOT_ENOUGH`、`INV_RESERVATION_CONFLICT`、`INV_DUPLICATE_MOVEMENT`
 - `MES_BOM_NOT_ACTIVE`、`MES_COMPONENT_NOT_ENOUGH`
 - `FIN_SETTLEMENT_EXCEEDS_BALANCE`、`FIN_SOURCE_ALREADY_RECORDED`
-- `DEPENDENCY_UNAVAILABLE`
+- `COMMON_RATE_LIMITED`（仅网关限流，HTTP 429）
+- `DEPENDENCY_UNAVAILABLE`（依赖不可用或查询熔断，HTTP 503）
 
 错误信息可以面向用户简化，但日志必须保留可定位原因的上下文，不得把密码、JWT、数据库连接串或完整事件敏感信息写入日志。
 
@@ -1105,3 +1108,5 @@ P3 全局事务补充：
 9. 分别模拟 Outbox 发送失败、Broker 成功但状态更新失败、消费异常及 DLQ 原消息重驱，断言 `eventId`、完整信封、`traceId` 和 Outbox 持久化 `traceparent` 列均不变；Binder 实际发送时 wire `traceparent` 的 `spanId` 允许变化，消费端必须恢复同一 `traceId`。命令产生的完成/失败结果则使用新 `eventId` 和相同 `traceId`。
 10. 通过 Gateway → Sales → Inventory 的真实 Feign 调用验证合法 `traceparent` 的 `traceId` 全程一致、各操作 `spanId` 有效；无上游上下文时创建根链路，响应和日志的 `traceId` 一致。MQ 消息必须显式恢复链路上下文，非法上下文不得产生业务效果。
 11. 同一消费者收到相同 `eventId` 和相同 `payload_hash` 时跳过业务效果并正常确认；收到相同 `eventId` 但不同 `payload_hash` 时返回/记录 `EVENT_ID_PAYLOAD_CONFLICT`，不得覆盖原记录或产生业务效果。
+12. 只读完整性 SQL 在五个业务 Schema 上返回 0 个异常行；同一检查同时覆盖同 Schema 和跨 Schema 的逻辑引用与归属。
+13. `./scripts/p6-reference-smoke.sh` 以真实认证 API 验证非法引用被拒绝：采购不存在供应商/仓库/产品、生产订单使用 `RAW_MATERIAL` 类型产品、联系人客户不存在、应收/应付结算目标不存在，并断言 HTTP 状态、错误码、匹配请求的 `traceId` 以及相关表行数前后不变。`p6-smoke.sh` 将该脚本排在只读完整性之后、六服务恢复之前，根 smoke 的 P6 摘要包含 `reference=pass`。2026-12-08 根回归中该脚本完成 20 请求、168 断言并全部通过，随后 163 项完整性检查 0 异常；生产负例临时创建 `COMPONENT` 产品和 `ACTIVE` BOM，临时改为 `RAW_MATERIAL` 后在 `finally` 恢复，实际产品为 `COMPONENT`、BOM 为 `ACTIVE`；合法产品和 BOM 历史保留，不物理删除，脚本被强杀后必须检查 `P6REF-PRODUCT-*` 是否仍为 `RAW_MATERIAL` 并手工恢复。完整结果见 `.doc/04-deployment-and-security.md` 第 19 节和 `.doc/06-demo-runbook.md` 第 11 节。

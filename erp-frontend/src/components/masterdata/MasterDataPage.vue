@@ -49,6 +49,7 @@ const status = ref('')
 const sort = ref(config.sortOptions[0]?.value ?? 'createdAt,desc')
 const loading = ref(false)
 const loadError = ref<ApiError | null>(null)
+const hasLoaded = ref(false)
 
 const dialogVisible = ref(false)
 const dialogMode = ref<'create' | 'edit'>('create')
@@ -65,6 +66,13 @@ const statusFilterOptions = computed(() => [
   { label: '全部状态', value: '' },
   ...config.statusOptions,
 ])
+
+const emptyText = computed(() => {
+  if (loadError.value) {
+    return `${config.noun}加载失败`
+  }
+  return hasLoaded.value ? `暂无${config.noun}数据` : `正在加载${config.noun}`
+})
 
 const rules = computed<FormRules>(() => {
   const result: FormRules = {}
@@ -123,6 +131,7 @@ async function load(): Promise<void> {
     })
     rows.value = result.content
     total.value = result.total
+    hasLoaded.value = true
   } catch (error) {
     loadError.value = toApiError(error)
     notifyApiError(error)
@@ -204,6 +213,9 @@ function applyDetail(detail: MasterRecord): void {
 }
 
 async function submit(): Promise<void> {
+  if (saving.value) {
+    return
+  }
   const formInstance = formRef.value
   if (!formInstance) {
     return
@@ -367,7 +379,7 @@ function placeholderFor(field: FormFieldConfig): string {
         v-loading="loading"
         :data="rows"
         row-key="id"
-        :empty-text="`暂无${config.noun}数据`"
+        :empty-text="emptyText"
         class="data-table"
       >
         <ElTableColumn

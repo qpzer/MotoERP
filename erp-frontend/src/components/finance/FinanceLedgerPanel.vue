@@ -295,6 +295,9 @@ function handleDetailClosed(): void {
 }
 
 async function submitSettlement(): Promise<void> {
+  if (settling.value) {
+    return
+  }
   const record = detail.value
   if (!record) {
     return

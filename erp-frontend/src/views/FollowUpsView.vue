@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import {
+  ElAlert,
   ElButton,
   ElCard,
   ElDatePicker,
@@ -37,6 +38,8 @@ import { notifyApiError } from '../utils/notify'
 
 const auth = useAuthStore()
 const canWrite = computed(() => auth.hasAuthority('crm:follow-up:write'))
+const canReadCustomer = computed(() => auth.hasAuthority('crm:customer:read'))
+const canReadOpportunity = computed(() => auth.hasAuthority('crm:opportunity:read'))
 
 const rows = ref<FollowUpRecord[]>([])
 const total = ref(0)
@@ -88,12 +91,19 @@ const rules: FormRules = {
 }
 
 onMounted(() => {
-  void loadCustomerCatalog()
-  void loadOpportunityCatalog()
+  if (canReadCustomer.value) {
+    void loadCustomerCatalog()
+  }
+  if (canReadOpportunity.value) {
+    void loadOpportunityCatalog()
+  }
   void loadFollowUps()
 })
 
 async function loadCustomerCatalog(): Promise<void> {
+  if (!canReadCustomer.value) {
+    return
+  }
   try {
     const result = await customerApi.list({ page: 1, size: 100, sort: 'code,asc' })
     const catalog: Record<number, { code: string; name: string }> = {}
@@ -107,6 +117,9 @@ async function loadCustomerCatalog(): Promise<void> {
 }
 
 async function loadOpportunityCatalog(): Promise<void> {
+  if (!canReadOpportunity.value) {
+    return
+  }
   try {
     const result = await listOpportunities({
       page: 1,
@@ -128,6 +141,9 @@ async function loadOpportunityCatalog(): Promise<void> {
 }
 
 async function loadFilterOpportunityOptions(): Promise<void> {
+  if (!canReadOpportunity.value) {
+    return
+  }
   if (customerId.value === null) {
     opportunityOptions.value = allOpportunities.value
     return
@@ -253,6 +269,9 @@ async function loadDialogOpportunityOptions(
   selectedCustomerId: number,
   keepOpportunityId: number | null = null,
 ): Promise<void> {
+  if (!canReadOpportunity.value) {
+    return
+  }
   try {
     const result = await listOpportunities({
       page: 1,
@@ -282,6 +301,9 @@ function handleDialogCustomerChange(id: number | null): void {
 }
 
 async function submit(): Promise<void> {
+  if (saving.value) {
+    return
+  }
   const formInstance = formRef.value
   if (!formInstance || form.customerId === null || !form.followedAt) {
     return
@@ -339,13 +361,16 @@ function handleDialogClosed(): void {
           新增时商机必须属于所选客户。
         </p>
       </div>
-      <ElButton v-if="canWrite" type="primary" @click="openCreate">新增跟进</ElButton>
+      <ElButton v-if="canWrite && canReadCustomer" type="primary" @click="openCreate">
+        新增跟进
+      </ElButton>
     </div>
 
     <ElCard class="data-card">
       <div class="toolbar">
         <div class="toolbar-fields">
           <RemoteEntitySelect
+            v-if="canReadCustomer"
             v-model="customerId"
             entity="customer"
             placeholder="全部客户"
@@ -353,6 +378,7 @@ function handleDialogClosed(): void {
             @change="handleFilterCustomerChange"
           />
           <ElSelect
+            v-if="canReadOpportunity"
             v-model="opportunityId"
             class="filter-select-wide"
             clearable
@@ -436,14 +462,24 @@ function handleDialogClosed(): void {
       >
         <ElFormItem label="客户" prop="customerId">
           <RemoteEntitySelect
+            v-if="canReadCustomer"
             v-model="form.customerId"
             entity="customer"
             :disabled="saving"
             placeholder="选择客户"
             @change="handleDialogCustomerChange"
           />
+          <ElAlert
+            v-else
+            type="info"
+            :closable="false"
+            show-icon
+            title="缺少客户查询权限"
+          >
+            当前账号缺少 crm:customer:read，无法查询或选择客户，本页不会主动请求客户列表。
+          </ElAlert>
         </ElFormItem>
-        <ElFormItem label="商机（可选）">
+        <ElFormItem v-if="canReadOpportunity" label="商机（可选）">
           <ElSelect
             v-model="form.opportunityId"
             clearable

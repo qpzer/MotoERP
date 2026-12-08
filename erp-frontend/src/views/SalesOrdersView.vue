@@ -535,6 +535,9 @@ function handleDetailClosed(): void {
 }
 
 async function submit(): Promise<void> {
+  if (saving.value) {
+    return
+  }
   const formInstance = formRef.value
   if (!formInstance || form.customerId === null || form.warehouseId === null) {
     return
@@ -1188,10 +1191,12 @@ function orderWarehouseLabel(value: unknown): string {
           </p>
           <p v-if="activeShipment.status === 'PROCESSING'">
             <template v-if="lastShipment?.httpStatus === 202">
-              HTTP 202 只表示指令已受理，尚未最终成功；页面每 3 秒轮询一次，也可手动刷新。
+              HTTP 202 只表示指令已受理，尚未最终成功；页面每 3 秒自动刷新一次，
+              最多持续约 2 分钟，也可随时手动刷新。
             </template>
             <template v-else>
-              接口返回 HTTP {{ lastShipment?.httpStatus }}，当前状态仍为处理中；页面每 3 秒轮询一次，也可手动刷新。
+              接口返回 HTTP {{ lastShipment?.httpStatus }}，当前状态仍为处理中；
+              页面每 3 秒自动刷新一次，最多持续约 2 分钟，也可随时手动刷新。
             </template>
           </p>
           <p v-else-if="activeShipment.status === 'SUCCEEDED'">

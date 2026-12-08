@@ -115,6 +115,9 @@ require_file "$ROOT_DIR/deploy/mysql/init/01-schemas.sql"
 require_file "$ROOT_DIR/deploy/mysql/init/02-accounts.sh"
 require_file "$ROOT_DIR/deploy/mysql/init/03-nacos-schema.sh"
 require_file "$ROOT_DIR/deploy/mysql/init/04-seata-schema.sh"
+require_file "$ROOT_DIR/deploy/mysql/checks/integrity.sql"
+require_file "$ROOT_DIR/scripts/p6-integrity-smoke.sh"
+require_file "$ROOT_DIR/scripts/reset-demo.sh"
 require_file "$ROOT_DIR/deploy/nacos/init/mysql-schema.sql"
 require_file "$ROOT_DIR/deploy/nacos/init/bootstrap.sh"
 require_file "$ROOT_DIR/deploy/seata/init/mysql.sql"
@@ -160,6 +163,51 @@ if [ -f "$ENV_FILE" ]; then
     fi
 else
     fail "deploy/compose/.env is missing; copy .env.example and fill every secret"
+fi
+
+echo "== compose service limits =="
+command -v python3 >/dev/null || fail "python3 is required to inspect the rendered Compose configuration"
+if ! compose_json="$(docker compose --env-file "$ENV_FILE" -p moto-erp \
+    -f "$COMPOSE_DIR/docker-compose.yml" config --format json 2>/dev/null)"; then
+    fail "could not render the Compose configuration; check .env and the compose fragments"
+fi
+if ! compose_issues="$(printf '%s' "$compose_json" | python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+services = data.get("services") or {}
+if not services:
+    print("no services in rendered Compose configuration")
+    raise SystemExit(0)
+for name in sorted(services):
+    service = services[name]
+    logging = service.get("logging") or {}
+    options = logging.get("options") or {}
+    problems = []
+    if not logging.get("driver"):
+        problems.append("logging.driver")
+    if not options.get("max-size"):
+        problems.append("logging.options.max-size")
+    if not options.get("max-file"):
+        problems.append("logging.options.max-file")
+    if not service.get("mem_limit"):
+        problems.append("mem_limit")
+    if not service.get("cpus"):
+        problems.append("cpus")
+    if not service.get("healthcheck"):
+        problems.append("healthcheck")
+    if problems:
+        print(name + ": missing " + ", ".join(problems))
+')"; then
+    fail "could not inspect the rendered Compose configuration"
+fi
+if [ -n "$compose_issues" ]; then
+    while IFS= read -r issue; do
+        [ -n "$issue" ] && fail "compose resource/log/health gap: $issue"
+    done <<<"$compose_issues"
+else
+    ok "all compose services define log rotation, memory/CPU limits and healthchecks"
 fi
 
 if git -C "$ROOT_DIR" config user.name >/dev/null && git -C "$ROOT_DIR" config user.email >/dev/null; then

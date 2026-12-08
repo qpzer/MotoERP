@@ -33,6 +33,7 @@ import { notifyApiError } from '../utils/notify'
 
 const auth = useAuthStore()
 const canWrite = computed(() => auth.hasAuthority('crm:contact:write'))
+const canReadCustomer = computed(() => auth.hasAuthority('crm:customer:read'))
 
 const customerId = ref<number | null>(null)
 const contacts = ref<ContactRecord[]>([])
@@ -91,7 +92,7 @@ function handleCustomerChange(id: number | null): void {
 }
 
 async function loadContacts(): Promise<void> {
-  if (customerId.value === null) {
+  if (customerId.value === null || !canReadCustomer.value) {
     contacts.value = []
     hasLoaded.value = false
     return
@@ -120,7 +121,7 @@ async function loadContacts(): Promise<void> {
 }
 
 function openCreate(): void {
-  if (customerId.value === null || !canWrite.value) {
+  if (customerId.value === null || !canWrite.value || !canReadCustomer.value) {
     return
   }
   form.name = ''
@@ -135,6 +136,9 @@ function openCreate(): void {
 }
 
 async function submit(): Promise<void> {
+  if (saving.value) {
+    return
+  }
   const formInstance = formRef.value
   if (!formInstance || customerId.value === null) {
     return
@@ -191,7 +195,7 @@ function primaryText(value: boolean): string {
         </p>
       </div>
       <ElButton
-        v-if="canWrite"
+        v-if="canWrite && canReadCustomer"
         type="primary"
         :disabled="customerId === null"
         @click="openCreate"
@@ -204,6 +208,7 @@ function primaryText(value: boolean): string {
       <div class="toolbar">
         <div class="toolbar-fields">
           <RemoteEntitySelect
+            v-if="canReadCustomer"
             v-model="customerId"
             entity="customer"
             placeholder="选择客户"
@@ -222,7 +227,10 @@ function primaryText(value: boolean): string {
         </div>
       </div>
 
-      <div v-if="customerId === null" class="placeholder-panel">
+      <div v-if="!canReadCustomer" class="placeholder-panel">
+        当前账号缺少 crm:customer:read，无法查询客户联系人；本页不会主动请求客户列表。
+      </div>
+      <div v-else-if="customerId === null" class="placeholder-panel">
         请选择客户后查询联系人。
       </div>
       <template v-else>

@@ -1,2 +1,16 @@
 erp:
   service-name: erp-gateway
+spring:
+  cloud:
+    sentinel:
+      datasource:
+        gateway-flow:
+          nacos:
+            server-addr: ${NACOS_SERVER_ADDR:nacos:8848}
+            namespace: ${SPRING_CLOUD_NACOS_CONFIG_NAMESPACE:erp-local}
+            group-id: ${SPRING_CLOUD_NACOS_CONFIG_GROUP:MOTO_ERP}
+            username: ${NACOS_USERNAME:}
+            password: ${NACOS_PASSWORD:}
+            data-id: erp-gateway-sentinel-flow.json
+            data-type: json
+            rule-type: gw-flow

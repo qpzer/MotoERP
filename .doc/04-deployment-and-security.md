@@ -140,11 +140,22 @@ scripts/
 ├── stop.sh
 ├── init-demo.sh
 ├── smoke.sh
+├── p4-smoke.sh
+├── p5-smoke.sh
+├── p6-smoke.sh
+├── p6-reference-smoke.sh
+├── p6-recovery-smoke.sh
+├── p6-sentinel-smoke.sh
+├── p6-state-check.sh
+├── p6-log-check.sh
+├── p6-integrity-smoke.sh
+├── reset-demo.sh
 ├── rocketmq-smoke.sh
+├── rocketmq-event-tool.sh
 └── sentinel-smoke.sh
 ```
 
-`prepare-security.sh` 和 `init-demo.sh` 属 P2 已交付脚本；`reset-demo.sh` 和 `scripts/demo/*` 仍属 P6-02/P6-04，不以规划名代替实际文件。`deploy/security/README.md` 只说明 SSH 隧道和本地密钥挂载方法，不保存私钥。RSA 密钥仅位于被 Git 忽略的 `deploy/security/keys/`。
+`prepare-security.sh` 和 `init-demo.sh` 属 P2 已交付脚本。P6-02 的脚本已落地：`reset-demo.sh`、`p6-*` 专项脚本和 `deploy/mysql/checks/integrity.sql`；`06-demo-runbook.md` 已随 P6-06 验收完成，结果见第 19 节。仓库中没有 `scripts/demo/*` 目录，不要引用。`deploy/security/README.md` 只说明 SSH 隧道和本地密钥挂载方法，不保存私钥。RSA 密钥仅位于被 Git 忽略的 `deploy/security/keys/`。
 
 ## 4. VM 与 Compose 网络
 
@@ -161,7 +172,7 @@ scripts/
 - 应用和中间件加入独立的 `moto-erp-net` 桥接网络。
 - 服务间使用容器服务名，不写入 VM IP、宿主机 IP 或容器动态 IP。
 - Nacos 中注册的应用地址只服务于容器网络内调用，不把容器 IP 暴露给浏览器。
-- 前端 Nginx 使用内部服务名反向代理 Gateway；浏览器 API 使用同源 `/api` 路径。
+- 前端 Nginx 使用内部服务名反向代理 Gateway；浏览器 API 使用同源 `/api` 路径。`deploy/nginx/default.conf` 使用 Docker 内嵌 DNS `resolver 127.0.0.11 valid=5s ipv6=off`，并通过变量 `proxy_pass` 在请求时解析 `erp-gateway:8080`。Gateway 容器被重建并更换 IP 后由 5 秒 TTL 自动生效，不需要 reload Nginx，也不改变 `/api` 前缀。
 - 业务服务默认不发布 8081～8085 到 VM，外部流量只经 Gateway；调试端口通过显式 dev override 开启。
 
 ### 4.3 外部入口与绑定地址
@@ -247,7 +258,7 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 3. `./mvnw -B -DskipTests package` 完成全量后端构建；可用 `ERP_MAVEN_MODE=verify` 或 `clean-verify` 改为验证模式。构建后检查 7 个模块均产出 jar。
 4. 构建 Compose 镜像；BuildKit 不可用时回退到旧构建器并使用本地基础镜像。构建失败或超时即停止，不启动半套服务。
 5. `scripts/start-infrastructure.sh` 启动 MySQL 9.7.4 和 Redis，等待健康检查；核对 MySQL 版本、7 个 Schema、Nacos 10 张官方表、Seata 5 张官方表及种子行、最小权限账号和 root 仅本机。随后重启 MySQL 验证命名卷持久化。
-6. 启动 Nacos，执行 `bootstrap.sh` 创建 `erp-local` Namespace、`MOTO_ERP` Group 和配置，重启 Nacos 验证 Namespace/配置保留。
+6. 启动 Nacos，执行 `bootstrap.sh` 创建 `erp-local` Namespace、`MOTO_ERP` Group，发布 7 个 YAML 和 2 个 Sentinel 规则 JSON 并逐项读回，重启 Nacos 验证 Namespace/配置保留。
 7. 启动 Seata TC，核对 `erp_seata` 表、`/seata-server/libs/mysql-connector-j-9.7.0.jar` 和 Nacos 中 `seata-server` 注册；再启动独立 `seata-console` 并检查 `127.0.0.1:7091`。
 8. 启动 RocketMQ NameServer、Broker、Proxy 和 Sentinel Dashboard，等待各自健康检查；NameServer 的 MQAdmin 健康检查在 4 vCPU 上可能超时，脚本保留功能性 MQ 检查，但不会跳过 Broker 健康检查。
 9. 逐个启动应用：gateway、system、crm-sales、purchase、inventory-mes、accounting、frontend；每个服务等待 readiness 后再启动下一个。
@@ -294,10 +305,11 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 ### 6.2 Nacos 配置
 
 - Namespace：`erp-local`；Group：`MOTO_ERP`。
-- Data ID：`moto-erp-common.yaml` 和 `${spring.application.name}.yaml`。
+- Data ID：`moto-erp-common.yaml`、`${spring.application.name}.yaml`，以及 Sentinel 规则 `erp-gateway-sentinel-flow.json`（`gw-flow`）和 `erp-crm-sales-sentinel-degrade.json`（`degrade`）。
 - 使用 Spring Boot 4 / SCA 2025.1 支持的 `spring.config.import`。
 - 应用缺失必需配置时启动失败，不静默回退到公共默认密码或错误地址。
-- Sentinel 规则由版本化 Nacos 配置加载；Dashboard 用于观察和演示，不假定开源 Dashboard 会自动把修改持久化到 Nacos。
+- `deploy/nacos/init/bootstrap.sh` 每次启动发布仓库中的 7 个 YAML 和 2 个 JSON，发布后读回校验，Sentinel JSON 读回必须包含 `resource`。所以仓库中的 `deploy/nacos/config/` 才是基线，只改 Dashboard 或只改运行中 Nacos 而不回写仓库，下一次启动会被覆盖。
+- Sentinel 规则由版本化 Nacos 配置加载；Dashboard 只用于观察和演示，不假定开源 Dashboard 会自动把修改持久化到 Nacos。
 
 ### 6.3 JWT 密钥
 
@@ -353,6 +365,8 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 - 应用输出结构化或键值一致的日志，包含时间、级别、服务名、traceId 和必要业务 ID。
 - AT 演示记录 XID，MQ 演示记录 eventId、Topic、消费组和业务单号。
 - 不记录完整 Outbox 敏感载荷、密码、令牌或数据库凭据。
+- 六个应用在各自本地 `application.yml` 的 `logging.pattern.console` 中把 `password=...` 通用替换为 `******`，同时保留时间、级别、服务名、traceId、线程和异常堆栈。选择本地配置而不是 Nacos 公共配置，是因为 Nacos 故障时远程配置不可用，日志脱敏不能依赖远程配置。
+- `scripts/p6-log-check.sh` 默认对六个应用、Nacos 和 Sentinel 共 8 个服务的保留日志做严格扫描：出现未脱敏的密码赋值、`.env` 中已知 PASSWORD/SECRET 值或 Sentinel/Nacos datasource INFO 配置即失败，不允许把旧泄漏降级为 WARN 后继续。它不扫描全部 16 个容器；根 `smoke.sh` 另行对全体 Compose 日志做 JWT/BCrypt/PEM 检查。当前脱敏只覆盖 `password` 赋值，尚未扩展到 `secretKey` 等其他敏感键，新增日志仍须人工避免输出秘密。
 - Compose 设置日志大小和文件数上限，避免重复故障演示占满有限的 VM 磁盘。
 
 ### 9.3 资源预算与实测
@@ -384,6 +398,8 @@ WireGuard 地址只需把目标主机改为 `10.13.13.5`。也可以分别建立
 
 RocketMQ Broker 默认在根盘使用率超过 90% 时拒绝写入。扩容前最终验收首次冒烟时使用率曾达到 91%，定向清理本项目旧构建的悬空镜像后恢复至 79%，重跑冒烟通过；扩容后磁盘余量充足，仍应保证构建完成后保留足够空间。
 
+16 个 Compose 服务都已定义日志轮转、`mem_limit`/`cpus` 和 healthcheck；`scripts/preflight.sh` 会渲染 Compose 配置并逐项检查，缺失任一项即失败。P6 没有新增或扩大内存额度，上表仍是当前基线。
+
 执行规则：
 
 1. 为每个 Java 容器设置合理的 `Xmx` 和 Compose 内存限制，堆、元空间、直接内存和线程栈都要纳入容器上限。
@@ -397,9 +413,11 @@ RocketMQ Broker 默认在根盘使用率超过 90% 时拒绝写入。扩容前�
 - 本项目命名卷：`moto-erp-mysql-data`（MySQL）、`moto-erp-redis-data`（Redis）、`moto-erp-rocketmq-broker-store`、`moto-erp-rocketmq-nameserver-logs`、`moto-erp-rocketmq-broker-logs`、`moto-erp-rocketmq-proxy-logs`、`moto-erp-seata-logs`、`moto-erp-seata-console-logs`、`moto-erp-sentinel-logs`。MySQL 卷专用于本项目。
 - 复用本机 `mysql:9.7.4` 镜像不等于复用数据卷；不得直接挂载 MySQL 8.x 或其他项目的数据目录，也不得未经确认执行数据库升级或迁移。
 - 本机另有一个名为 `mysql` 的旧容器（`mysql:9.7.4`），当前已停止（`Exited (0)`），其旧卷 `mysql_mysql-data` 保留。本项目只停止该容器，未删除、未迁移、未复用其卷；P1 只操作 `moto-erp-*` 容器和卷。
-- `stop.sh` 默认保留数据，只停止 Compose 项目 `moto-erp` 的容器；`reset-demo.sh` 属 P6-02，当前未提供。
-- 重置脚本必须打印将删除的演示 Schema/数据范围，并要求输入指定确认文本。
-- 重置优先停止业务容器，仅重建五个业务 Schema 并重新迁移/播种；不默认删除其他 Docker 资源。
+- `stop.sh` 默认保留数据，只停止 Compose 项目 `moto-erp` 的容器；`reset-demo.sh` 已落地，用于重建五个业务 Schema。
+- `reset-demo.sh` 先打印五个业务 Schema 的表数和近似行数，要求交互输入 `RESET MOTO-ERP BUSINESS DATA`，或使用 `ERP_RESET_CONFIRM` 非交互执行；短语不匹配时在修改数据前退出。`--dry-run` 只检查镜像、MySQL、命名卷和数据范围，不停止容器也不删 Schema。
+- 重置只停止六个业务容器并暂停 Seata TC，删除重建 `erp_system`、`erp_sales`、`erp_purchase`、`erp_inventory`、`erp_accounting`；保留 `erp_nacos`、`erp_seata`、9 个项目命名卷、Redis、RocketMQ、Nginx 前端和其他 Docker 项目。重建后由标准 Flyway 迁移、`init-demo.sh` 播种并运行只读完整性核对，不使用跨 Schema SQL 播种。
+- 重置不清理 RocketMQ 已发布消息或 DLQ。Broker 存储保留，重置前未消费的消息可能在服务重启后重投；若引用的业务数据已删除，可能产生失败事件、DLQ 或异常记录。应在队列相对安静时重置，不承诺“整栈绝对零残留”。
+- `reset-demo.sh` 与 `start.sh` 共用 `/tmp/moto-erp-start.lock`，不能并发执行；普通冒烟不执行 `reset-demo.sh`，也没有隐式重置开关。账号检查只对每个业务账号执行 `SELECT 1`，证明能连接重建后的本 Schema，不测试跨 Schema 连接失败；跨 Schema 授权元数据由以 root 执行的 `smoke.sh` 检查。重置本身不重新读取 Nacos 配置，也不逐项健康检查 Redis/RocketMQ/Nacos；需要在重置完成后运行 `p6-state-check.sh` 和根 `smoke.sh` 复核。
 - 虚拟机关机或快照前先正常停止应用和中间件，避免 Seata/RocketMQ/MySQL 在写入过程中被强制断电。
 - Docker 已设置开机启用；应用容器使用经评审的 restart policy，但自动重启不能代替健康检查和启动顺序控制。
 - VM 快照由用户控制，不将快照视为仓库、数据库备份或密钥管理的替代品。
@@ -426,7 +444,7 @@ P1 期间与最终验收的实际结果：
 - **SSH 隧道**：使用临时密钥实测 Nacos、Seata、Sentinel 三条本地转发均返回 200；测试后恢复 `authorized_keys` 原内容并删除临时密钥。
 - **Seata AT**：同一 XID 在 `erp_sales` 和 `erp_inventory` 各写入一条记录并全局提交，提交后两端 `undo_log` 均为 0；`forceRollback=true` 时请求返回 5xx，两个分支均执行 `Branch Rollbacked`，`undo_log` 清零。日志可见同一 XID 和同一 traceId。
 - **RocketMQ**：同一 `eventId` 首次消费只产生 1 条业务 effect 和 1 条 Inbox；重复投递不增加；异常消息重试至少 2 次后成功；同一 `eventId` 不同 payload 触发 `EVENT_ID_PAYLOAD_CONFLICT`，不覆盖已存 `payload_hash`、不产生新业务效果；消费端恢复生产者 `traceId`。最终冒烟再次完成真实 CLI 发送、消费和 Proxy 发送。
-- **Sentinel**：1.8.9 Dashboard 在 `127.0.0.1:8858` 健康运行，使用本地非默认密码登录成功，默认 `sentinel/sentinel` 登录被拒绝，6 个业务应用均可见；`scripts/sentinel-smoke.sh` 在容器内读取凭据并验证默认密码拒绝，宿主机不输出凭据；控制台不能经两个外部地址访问。限流/熔断规则下发属于 P6-01，不属于 P1。
+- **Sentinel**：1.8.9 Dashboard 在 `127.0.0.1:8858` 健康运行，使用本地非默认密码登录成功，默认 `sentinel/sentinel` 登录被拒绝，6 个业务应用均可见；`scripts/sentinel-smoke.sh` 在容器内读取凭据并验证默认密码拒绝，宿主机不输出凭据；控制台不能经两个外部地址访问。限流/熔断规则下发属于 P6-01，不属于 P1；P6 交付后的规则与脚本验收见第 19 节。
 
 1. 从只有源码、文档和本地环境变量的状态开始，按命令完成构建和启动。
 2. Node.js/npm 无需临时动态库路径即可直接运行，后端和前端标准生产构建通过。
@@ -553,4 +571,17 @@ docker compose --env-file deploy/compose/.env -p moto-erp \
 - **真实 UI**：Chrome 157 完成 122 项断言、0 失败。主订单 `MO-20261207-3AF7201E`（id 8）使用 FG-001/WH-001、数量 1、BOM V1，经页面创建→下达→领料→完工；材料 MAT-001=2、MAT-002=1，下达预占 +2/+1，领料在手及预占各 -2/-1，完工 FG-001 在手 +1，形成 5 条流水和两条 CONSUMED 预占。FINANCE 看板四项财务和三项库存均与同源 API 一致；库存明细 API 403、summary 200；FINANCE 与 SALES 的生产页面/API 越权均为 403。无 pageerror、console error 或意外 HTTP 错误，只有两次预期 403 探测；中文、横向滚动和固定操作列已截图复核。
 - **最终全量回归**：`./scripts/smoke.sh` 退出码 0；P2 完成 181 个请求，P3 完成 549 项断言，P4 完成 103 个请求、421 项断言，P5 完成 150 个请求、1090 项断言。AC-02/03/04/05/06、会计停启恢复、MySQL 暂停恢复、事件重放/DLQ、RocketMQ 实际收发、Seata/Sentinel 控制台、双地址、CORS、7 个 Schema、无物理外键、最小权限、日志脱敏、私钥隔离和端口收敛均通过。
 - **资源与迁移**：最终 16 个容器 healthy，当前所有容器 `OOMKilled=false`；13:30 部署以来内核无新增 OOM。`MemAvailable=3654148 kB`（约 3569 MiB），Swap 已用 73380 kB（约 71.7 MiB），根盘 115 GiB、剩余约 49 GiB。Seata `RestartCount=2` 是历史保留，不将全部中间件概括为零重启。migration 最高版本仍为 System V1、Sales V4、Purchase V3、Inventory V7、Accounting V2，无新增 migration。
-- **交付与清理**：UI 验收产生的完成/取消记录按不物理删除约束保留，无残留未释放预占；临时运行库、驱动、profile、截图和报告均已清理，未纳入 Git。阶段 6 尚未开始，`scripts/reset-demo.sh` 和 `06-demo-runbook.md` 仍不存在。
+- **交付与清理**：UI 验收产生的完成/取消记录按不物理删除约束保留，无残留未释放预占；临时运行库、驱动、profile、截图和报告均已清理，未纳入 Git。本条只记录 P5 阶段验收；P6 的 reset 脚本和 `06-demo-runbook.md` 由后续阶段补齐并通过根回归，见第 19 节，不把 P6 结果混入 P5 记录。
+
+## 19. 阶段 6 部署与运维验收记录（2026-12-08 全量回归通过）
+
+- **全量回归**：2026-12-08 执行 `./scripts/smoke.sh`，退出码 0（任务 `bash-dt6mp7a1`），覆盖 AC-01～AC-08 的既有路径，P6-01～P6-06 完成。本次是完整 P2～P6 回归，不是只跑 P6；P6 由根脚本嵌套调用，恢复和 Sentinel 阶段使用 `P6_RESTART_SERVICES=0`，因为恢复演练已经真实重启过 Gateway/Sales，不能表述为另一次独立冷重建验证。
+- **P2 与 P3**：P2 完成 181 个真实请求（accounts=6、masterdata=6、bom_creates=9、forbidden=4、logout=1、concurrent_bom_pairs=3、concurrent_idempotency=ok）。P3 完成 549 项断言（direct_orders_created=6、contacts=3、opportunities=4、followups=1）；AC-03 真实 Seata AT 回滚通过，ac03_order=12、ac03_xid=present、fixed_trace=`82e3daea9cfd989cdd336c2a7e257176`。
+- **P4 与 P5**：P4 完成 101 个真实请求、415 项断言（salesOrder=14、purchaseOrder=5、accountingRecovery=passed、replayConflictDlq=passed、failureRetry=passed），AC-02/04/05 既有路径通过。P5 完成 150 个真实请求、1098 项断言（purchaseOrder=7、productionOrder=5、releasedCancelOrder=6、insufficientOrder=8、dashboard=matched、inventorySummary=matched），AC-06 通过。
+- **P6 组合结果**：摘要为 `integrity=pass reference=pass sentinel=pass rules=2 slow-query=0 log-hygiene=pass recovery=6-services`。163 项完整性检查 0 异常，覆盖 5 个业务 Schema、41 张要求业务表；非法逻辑引用 20 请求、168 断言，缺失供应商/仓库/产品、联系人客户不存在、应收/应付目标不存在、生产产品类型非法均按预期失败，无相关业务行落库，临时 `P6REF` 产品恢复为 `COMPONENT`、BOM 保持 `ACTIVE`；六服务停启 77 请求、234 断言，各服务真实停止后错误再启动恢复，Gateway 停止时明确为 Nginx 上游错误；Sentinel 41 请求、180 断言，动态 Nacos 延迟 4.186 秒生效，slowCalls=7、rateLimited=15，详情窗口 `{200:5,429:15}`，慢调用熔断、写命令真实失败、窗口后恢复和规则恢复均通过；终态探针 5 请求、23 断言，三次快速客户查询和详情查询均 200 且 traceId 匹配。
+- **日志与 MQ**：两次严格日志检查均为 `passwordAssignments=0 knownSecretHits=0 datasourceConfigLines=0`，扫描范围为 6 个应用、Nacos、Sentinel 共 8 个服务；根 `smoke.sh` 另对全体 Compose 日志做 JWT/BCrypt/PEM 检查。RocketMQ 真实 CLI 收发和 Proxy 检查通过；故障注入附近出现过预期的 Proxy heartbeat WARN，最终检查通过，不将其当作业务失败。
+- **构建与重置（此前已验收，本次未重新单独执行）**：`ERP_MAVEN_MODE=clean-verify ./scripts/start.sh` 退出码 0，Maven `BUILD SUCCESS`，仓库无测试源码；宿主和镜像前端 `npm run build` 均成功（1775 模块）。`reset-demo.sh --dry-run` 和确认后的真实重置成功：只重建五个业务 Schema，Seata 暂停/恢复、六服务逐个健康、Flyway、init seed 和 163 项核对通过；`erp_nacos`/`erp_seata` 表数量和 9 个命名卷未变。重置后为 6 账号、57 权限、130 条角色权限关系、1 客户、1 供应商、3 产品、2 仓库、1 生效 BOM、6 库存、6 期初流水；订单/财务/预占为 0。
+- **UI 与视觉（此前已验收，本次未重新单独执行）**：Chrome 157 完整 UI 运行 `p6ui-20261208072744` 为 79 PASS、0 SKIP、0 FAIL；角色分布 admin 29、sales 14、purchase 7、production 9、warehouse 11、finance 8。Nginx 窗口 208 个 API 请求为 194×200、9×201、2×202、1×401、1×409、1×429，无 5xx；三个双击场景各只有 1 个 POST。正式单据 `SO-20261208-072917-F5877D4C`（已发货）、`PO-20261208-072933-659545B7`（已收货）、`MO-20261208-2953F41F`（已完成）、`AR-20261208-072959-ED9E25B3105B`（已结清）、`AP-20261208-073009-437EF58390B7`（已结清）形成闭环；无未处理 pageerror/console error，请求均同源 `/api`，无越权下拉。`visual-20261208074009` 只读复核学习页、生产完成、应收结清和客户 429，32 个 API 请求为 31×200 加 1 个预期 429，无其他错误，429 后恢复；CJK 字体仅在 `/tmp` 修正，未改系统或应用，临时报告、截图和字体配置已在验收后清理，不纳入仓库交付物。
+- **基础设施**：双入口、Gateway 路由、CORS、Nacos 7 YAML + 2 Sentinel JSON、六服务注册、MySQL 9.7.4 七 Schema、无物理外键、最小权限、回滚式 DML、注销 PTTL、Redis 故障关闭、JWT/BCrypt/PEM 日志检查、私钥仅 System、Seata/Sentinel 控制台和端口收敛均通过；最终 16 个容器 healthy。
+- **验收后资源快照（不是容量保证）**：16 容器均为 `status=running`、`health=healthy`、`OOMKilled=false`；本次启动以来 `journalctl -k -b` 的 OOM 关键词检索无输出。`free -h` 为 9.7 GiB 总内存、5.9 GiB used、3.8 GiB available，Swap 4.0 GiB、used 411 MiB；`df -h /` 为 115G、已用 71G、可用 40G、65%。
+- **边界**：仓库没有单元测试源码，Maven 的 “No tests to run” 不代表单元测试通过；合法验收历史和刻意注入的 `FAILED` 幂等占位按不物理删除约束保留；普通冒烟不自动执行 `reset-demo.sh`；这是单节点学习/面试演示，无高可用、集群或异地容灾。P6 完成不等于生产级 ERP。

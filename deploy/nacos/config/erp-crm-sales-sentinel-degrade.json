@@ -1,0 +1,11 @@
+[
+  {
+    "resource": "erp-sales:customer:query",
+    "grade": 0,
+    "count": 3000,
+    "timeWindow": 10,
+    "minRequestAmount": 3,
+    "slowRatioThreshold": 0.1,
+    "statIntervalMs": 10000
+  }
+]

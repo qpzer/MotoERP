@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElOption, ElSelect } from 'element-plus'
 import { customerApi, itemApi, supplierApi, warehouseApi } from '../../api/masterdata'
 import type { MasterRecord, PageResult } from '../../api/types'
@@ -60,6 +60,10 @@ watch(
     }
   },
 )
+
+onBeforeUnmount(() => {
+  window.clearTimeout(searchTimer)
+})
 
 function cacheFallback(value: EntityOption): void {
   const record: MasterRecord = {

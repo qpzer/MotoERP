@@ -137,4 +137,4 @@ logging:
     com.alibaba.nacos: WARN
     org.apache.rocketmq: WARN
   pattern:
-    level: "%5p [${spring.application.name:},%X{traceId:-},%X{spanId:-}]"
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p [${spring.application.name:},%X{traceId:-},%X{spanId:-}] --- [%15.15t] %-40.40logger{39} : %replace(%m){'(?i)(password\\s*[=:]\\s*)[^\\s,;]+','$1******'}%n%wEx"

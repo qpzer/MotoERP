@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import {
   ElAlert,
   ElButton,
@@ -89,6 +89,7 @@ const statusFilter = ref('')
 const sort = ref(sortOptions[0].value)
 const loading = ref(false)
 const loadError = ref<ApiError | null>(null)
+const hasLoaded = ref(false)
 
 const itemCatalog = ref<MasterRecord[]>([])
 const initialItemsLoaded = ref(false)
@@ -124,6 +125,13 @@ const dialogTitle = computed(() => {
 })
 
 const editable = computed(() => dialogMode.value !== 'view')
+
+const emptyText = computed(() => {
+  if (loadError.value) {
+    return 'BOM 加载失败'
+  }
+  return hasLoaded.value ? '暂无 BOM 数据' : '正在加载 BOM'
+})
 
 const productOptions = computed(() =>
   itemCatalog.value.filter((item) => {
@@ -164,6 +172,10 @@ onMounted(() => {
   void loadBoms()
 })
 
+onBeforeUnmount(() => {
+  window.clearTimeout(itemSearchTimer)
+})
+
 async function loadBoms(): Promise<void> {
   loading.value = true
   loadError.value = null
@@ -177,6 +189,7 @@ async function loadBoms(): Promise<void> {
     })
     rows.value = result.content
     total.value = result.total
+    hasLoaded.value = true
   } catch (error) {
     loadError.value = toApiError(error)
     notifyApiError(error)
@@ -430,6 +443,9 @@ function validateLines(): string {
 }
 
 async function submit(): Promise<void> {
+  if (saving.value) {
+    return
+  }
   const formInstance = formRef.value
   if (!formInstance) {
     return
@@ -625,7 +641,7 @@ function lineCount(row: unknown): string {
         v-loading="loading"
         :data="rows"
         row-key="id"
-        empty-text="暂无 BOM 数据"
+        :empty-text="emptyText"
         class="data-table"
       >
         <ElTableColumn label="产品" min-width="230">

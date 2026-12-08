@@ -48,6 +48,7 @@ const canWrite = computed(() => auth.hasAuthority('system:role:write'))
 const roles = ref<RoleRow[]>([])
 const loading = ref(false)
 const loadError = ref<ApiError | null>(null)
+const hasLoaded = ref(false)
 const keyword = ref('')
 const statusFilter = ref('')
 
@@ -79,6 +80,13 @@ const permissionTreeRef = ref<any>(null)
 const dialogTitle = computed(() =>
   dialogMode.value === 'create' ? '新建角色' : '编辑角色',
 )
+
+const emptyText = computed(() => {
+  if (loadError.value) {
+    return '角色加载失败'
+  }
+  return hasLoaded.value ? '暂无角色数据' : '正在加载角色'
+})
 
 const filteredRoles = computed(() =>
   roles.value.filter((role) => {
@@ -131,6 +139,7 @@ async function loadRoles(): Promise<void> {
   loadError.value = null
   try {
     roles.value = await listRoles()
+    hasLoaded.value = true
   } catch (error) {
     loadError.value = toApiError(error)
     notifyApiError(error)
@@ -177,6 +186,9 @@ function openEdit(row: unknown): void {
 }
 
 async function submit(): Promise<void> {
+  if (saving.value) {
+    return
+  }
   const formInstance = formRef.value
   if (!formInstance) {
     return
@@ -251,7 +263,7 @@ function openPermissionDialog(row: unknown): void {
 }
 
 async function savePermissions(): Promise<void> {
-  if (!permissionTarget.value) {
+  if (permissionSaving.value || !permissionTarget.value) {
     return
   }
   permissionSaving.value = true
@@ -365,7 +377,7 @@ function permissionCount(row: unknown): number {
         v-loading="loading"
         :data="filteredRoles"
         row-key="id"
-        empty-text="暂无角色数据"
+        :empty-text="emptyText"
         class="data-table"
       >
         <ElTableColumn prop="code" label="角色编码" min-width="130">

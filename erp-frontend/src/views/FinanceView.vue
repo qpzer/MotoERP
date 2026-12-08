@@ -5,11 +5,7 @@ import FinanceLedgerPanel from '../components/finance/FinanceLedgerPanel.vue'
 import { useAuthStore } from '../stores/auth'
 
 const auth = useAuthStore()
-const canWrite = computed(
-  () =>
-    auth.hasAuthority('finance:write') ||
-    auth.hasAuthority('finance:settlement:write'),
-)
+const canWrite = computed(() => auth.hasAuthority('finance:write'))
 const activeTab = ref<'receivable' | 'payable'>('receivable')
 </script>
 
